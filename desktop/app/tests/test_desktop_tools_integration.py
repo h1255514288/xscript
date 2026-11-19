@@ -137,7 +137,7 @@ def test_preflight_report_and_snapshot_share_real_shell(qtbot, mock_device, monk
         assert r'node.Selector(1).text("\u767b\u5f55").find_all()' in query
         sh.wait_js(qtbot, "(() => { const node = document.querySelector('.node-snapshots [role=treeitem]'); if (!node) return false; node.click(); return true; })()")
         node_code = sh.js(qtbot, "document.querySelector('[aria-label=所选节点代码]').value")
-        assert "node.Selector(1)" in node_code and ".find(timeout=5)" in node_code
+        assert "node.Selector(mode=1)" in node_code and ".find(timeout=5)" in node_code
         assert requests == before_offline, "offline tools must not send device HTTP requests"
         assert [kind for kind, _, _ in dialogs] == ["save", "save", "save", "open"]
     finally:

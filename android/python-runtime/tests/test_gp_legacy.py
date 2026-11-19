@@ -1,5 +1,5 @@
 """Legacy Python GP packages and cloud GP plugin resolution."""
-import json
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -34,7 +34,9 @@ class LegacyPackageTest(unittest.TestCase):
         self.image = np.zeros((20, 20, 3), dtype=np.uint8)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = patch.object(gp, "_cache_root", lambda: Path(self.tmp.name) / "cache")
+        cache = Path(self.tmp.name) / "cache"
+        cache.mkdir()
+        p = patch.object(gp, "_cache_root", return_value=cache)
         p.start()
         self.addCleanup(p.stop)
 
@@ -51,8 +53,11 @@ class LegacyPackageTest(unittest.TestCase):
         res = gp.run(path, self.image)
         self.assertEqual(res.data, "ok")
         self.assertEqual(int(res.image[0, 0]), 255)
-        self.assertIn("as_gp_demo1", sys.modules)
-        self.assertIs(gp.run(path, self.image).data, "ok")
+        namespace = "as_gp_demo1_" + hashlib.sha256(path.read_bytes()).hexdigest()
+        module = sys.modules[namespace]
+        self.assertIn(namespace + ".helper", sys.modules)
+        self.assertEqual(gp.run(path, self.image).data, "ok")
+        self.assertIs(sys.modules[namespace], module)
 
     def test_directory_package_and_opt_out(self):
         pkg = Path(self.tmp.name) / "demo2" / "as_gp_demo2"
