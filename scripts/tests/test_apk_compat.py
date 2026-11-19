@@ -15,6 +15,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_16kb as c
+import audit_android_wheels as wheels
 
 
 def elf(bits=64, alignment=16384, endian="<", machine=None):
@@ -82,6 +83,32 @@ class ElfTest(unittest.TestCase):
         for data in (no_load, elf(machine=999), elf(bits=32, machine=183), elf(bits=64, machine=40)):
             with self.assertRaises(ValueError):
                 c.elf_info(data)
+
+
+class WheelAuditTest(unittest.TestCase):
+    def test_candidate_results_and_hash(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            root = Path(folder)
+            report = root / "audit.json"
+            cases = [
+                ("arm64_v8a", elf(), 0),
+                ("x86_64", elf(machine=62, alignment=4096), 1),
+                ("x86_64", elf(), 2),
+                ("arm64_v8a", b"invalid ELF", 2),
+                ("x86_64.android_26_x86_64", elf(machine=62), 2),
+            ]
+            for platform, data, code in cases:
+                with self.subTest(platform=platform, code=code):
+                    wheel = root / f"example-1-cp310-cp310-android_26_{platform}.whl"
+                    payload = archive({"pkg/libcheck.so.1": data})
+                    wheel.write_bytes(payload)
+                    self.assertEqual(wheels.main([str(wheel), "--json", str(report)]), code)
+                    evidence = json.loads(report.read_text(encoding="utf-8"))["wheels"][0]
+                    if code != 2:
+                        self.assertEqual(evidence["sha256"], hashlib.sha256(payload).hexdigest())
+                        self.assertEqual(evidence["below_16kb"], ["pkg/libcheck.so.1"] if code else [])
+                    else:
+                        self.assertTrue(evidence["errors"])
 
 
 class ManifestTest(unittest.TestCase):

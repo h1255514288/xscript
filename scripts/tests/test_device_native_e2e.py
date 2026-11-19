@@ -54,7 +54,9 @@ class NativeProbeTest(unittest.TestCase):
     def test_result_correlated_and_only_owned_project_deleted(self):
         result = {"page_size": 16384, "checks": {"cv2": {"ok": True}}}
         device = Device(result)
-        self.assertEqual(native.probe(device), result)
+        measured = native.probe(device)
+        self.assertGreaterEqual(measured.pop("host_run_to_log_ms"), 0)
+        self.assertEqual(measured, result)
         self.assertRegex(device.project, r"^_native_e2e_[0-9a-f]{12}$")
         self.assertEqual([path for method, path in device.calls if method == "DELETE"],
                          [f"/projects/{device.project}"])
@@ -63,6 +65,12 @@ class NativeProbeTest(unittest.TestCase):
         device = Device(busy=True)
         with self.assertRaisesRegex(RuntimeError, "already running"):
             native.probe(device)
+        self.assertEqual(device.calls, [("GET", "/status")])
+
+    def test_wrong_app_id_rejected_without_writes(self):
+        device = Device()
+        with self.assertRaisesRegex(RuntimeError, "expected app ID"):
+            native.probe(device, expected_app="com.xscript.app.nativeproof")
         self.assertEqual(device.calls, [("GET", "/status")])
 
     def test_create_conflict_does_not_delete_or_modify_existing_project(self):
@@ -90,6 +98,20 @@ class NativeProbeTest(unittest.TestCase):
             self.assertEqual(evidence, {"passed": False, "page_size": 4096,
                                         "checks": {"OCR": {"ok": False, "detail": "****-****"}}})
             self.assertNotIn("AB2C-9XYZ", out.getvalue())
+
+    def test_cli_page_size_mismatch_fails_even_when_all_native_checks_pass(self):
+        result = {"page_size": 4096, "checks": {"OCR": {"ok": True, "ms": 3}},
+                  "script_ms": 9, "host_run_to_log_ms": 28}
+        with tempfile.TemporaryDirectory() as folder, patch.object(native, "probe", return_value=result):
+            report = Path(folder) / "runtime.json"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(native.main(["--expect-page-size", "16384", "--json", str(report)]), 1)
+                failed = json.loads(report.read_text(encoding="utf-8"))
+                self.assertEqual(native.main(["--expect-page-size", "4096", "--json", str(report)]), 0)
+            self.assertIn("Expected Python page size 16384", failed["error"])
+            evidence = json.loads(report.read_text(encoding="utf-8"))
+            self.assertTrue(evidence["passed"])
+            self.assertEqual((evidence["script_ms"], evidence["host_run_to_log_ms"]), (9, 28))
 
 
 if __name__ == "__main__":

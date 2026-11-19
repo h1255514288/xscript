@@ -26,6 +26,18 @@ wait_api() {
 }
 wait_api
 
+if [ -n "${NATIVE_REPORT_DIR:-}" ]; then
+  mkdir -p "$NATIVE_REPORT_DIR"
+  page_size=$(adb shell getconf PAGE_SIZE | tr -d '\r')
+  printf '%s\n' "$page_size" > "$NATIVE_REPORT_DIR/kernel-page-size.txt"
+  if [ "$page_size" != 4096 ]; then
+    echo "Expected a 4096-byte Android kernel page size, got '$page_size'" >&2
+    exit 1
+  fi
+  python3 scripts/check_16kb.py "$APK" --json "$NATIVE_REPORT_DIR/apk-static.json"
+  python3 scripts/device_native_e2e.py http://127.0.0.1:19860 --expect-page-size 4096 --expect-app-id "$PKG" --json "$NATIVE_REPORT_DIR/runtime.json"
+fi
+
 python3 scripts/device_guide_smoke.py http://127.0.0.1:19860
 python3 scripts/device_endpoint_e2e.py "$PKG"
 adb shell am start -n "$PKG/com.xscript.app.LauncherActivity"

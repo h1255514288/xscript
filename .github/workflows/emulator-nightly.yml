@@ -44,11 +44,11 @@ jobs:
           - label: API 34 x86_64
             api: 34
             target: google_apis
-            script: scripts/ci_emulator_checks.sh
+            script: NATIVE_REPORT_DIR=build/emulator-4kb bash scripts/ci_emulator_checks.sh
           - label: API 36 x86_64 16 KB
             api: 36
             target: google_apis_ps16k
-            script: scripts/ci_emulator_16kb.sh
+            script: bash scripts/ci_emulator_16kb.sh
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -91,7 +91,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: touch .emulator-booted-1 && ANDROID_SERIAL=emulator-5554 bash ${{ matrix.script }}
+          script: touch .emulator-booted-1 && export ANDROID_SERIAL=emulator-5554 && ${{ matrix.script }}
       - name: Note the emulator-boot retry
         if: steps.emu.outcome == 'failure' && hashFiles('.emulator-booted-1') == ''
         run: |
@@ -110,7 +110,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: touch .emulator-booted-2 && ANDROID_SERIAL=emulator-5554 bash ${{ matrix.script }}
+          script: touch .emulator-booted-2 && export ANDROID_SERIAL=emulator-5554 && ${{ matrix.script }}
       - name: Fail when the checks failed on the first try
         if: steps.emu.outcome == 'failure' && hashFiles('.emulator-booted-1') != ''
         run: exit 1
@@ -119,4 +119,10 @@ jobs:
         with:
           name: android-emulator-16kb
           path: build/emulator-16kb/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.target == 'google_apis' }}
+        with:
+          name: android-emulator-4kb
+          path: build/emulator-4kb/
           if-no-files-found: warn

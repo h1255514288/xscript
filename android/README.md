@@ -37,7 +37,7 @@ CI 的 Debug 作业同时执行 Android Lint，并保存 Lint 与 APK 兼容报�
 
 ### 16 KB 模拟器运行验收
 
-Nightly 保留 API 34 用例，并另用 Google API 36 的 `google_apis_ps16k` x86_64 镜像检查 NumPy、OpenCV、Pillow/FreeType 和内置 ML Kit OCR。先用 `adb shell getconf PAGE_SIZE` 要求内核页大小为 `16384`，再安装 APK 并运行样例。产物 `android-emulator-16kb` 分别保存内核页大小、带 APK 摘要的静态检查，以及脚本进程报告的页大小和执行结果。**兼容模式下运行通过不等于原生 16 KB 对齐通过。**
+Nightly 在 API 34 x86_64 的常规用例中也运行同一探针并保存 `android-emulator-4kb` 报告，另用 Google API 36 的 `google_apis_ps16k` x86_64 镜像检查 NumPy、OpenCV、Pillow/FreeType 和内置 ML Kit OCR。先用 `adb shell getconf PAGE_SIZE` 要求内核页大小为 `16384`，再安装 APK 并运行样例；Python 页大小不一致也判为失败。产物 `android-emulator-16kb` 保存两处页大小、带 APK 摘要和大小的静态检查、Activity 启动报告及脚本执行结果。脚本报告分别记录原生导入耗时、脚本内用时和含 HTTP / 日志轮询的宿主侧用时，不将后者当成纯 Python 启动耗时。**兼容模式下运行通过不等于原生 16 KB 对齐通过。**
 
 本地复验（仅使用空白或可丢弃的 API 36 16 KB AVD；脚本会安装或覆盖其 Debug App）：
 
@@ -47,7 +47,20 @@ sdkmanager 'system-images;android-36;google_apis_ps16k;x86_64'
 ANDROID_SERIAL=emulator-5554 APK=android/app/build/outputs/apk/debug/app-debug.apk bash scripts/ci_emulator_16kb.sh
 ```
 
+`EXPECTED_PAGE_SIZE=4096` 可在可丢弃的 4 KB 模拟器运行同一探针；用 `-Pxscript.appIdSuffix=.perf` 构建隔离 APK 时，同时设置 `PKG=com.xscript.app.perf` 和独立的 `REPORT_DIR`，不要覆盖用户正在使用的 App。若 9860 已被占用，设置 `DEVICE_PORT` 为测试 App 页面实际显示的端口；探针验证端口对应应用 ID，不向其他 App 写测试工程。两种环境应分别留报告。
+
 已有开发连接时也可独立运行 `python scripts/device_native_e2e.py http://127.0.0.1:19860 --json build/native-runtime.json`。它不清空历史日志、不覆盖已有工程，且拒绝在已有脚本运行时启动。OCR 识别的是测试生成的固定文字图片，无需截屏授权。这个用例不覆盖 ARM64 真机、厂商后台策略或真实屏幕 OCR。
+
+### 原生 16 KB wheel 候选验收
+
+默认构建仍使用锁定的 CPython 3.10 和 Chaquopy 依赖，不接入未经验证的自制 wheel。替换前，在隔离 Linux / Android NDK 构建中记录源码提交、工具链、补丁和两个 ABI 的产物哈希。优先处理 NumPy、OpenCV 和 FreeType，以及它们实际链接的原生依赖，不修改 ELF 字段来绕过检查。
+
+```bash
+python scripts/audit_android_wheels.py path/to/android-wheels/*.whl --json build/native-wheel-audit.json
+python scripts/check_16kb.py path/to/assembled-app.apk --strict --json build/native-apk-audit.json
+```
+
+第一步只接收 Android 单 ABI 原生 wheel：退出 `0` 表示全部有证据且已对齐、`1` 表示仍有低于 16 KB 的库、`2` 表示架构不符、库损坏或证据不完整。逐 wheel 成功还不够：实际安装包须通过严格检查，并在 4 KB 与 16 KB 运行；x86_64 结果不能替代 ARM64。ARM64 新装、同签名更高版本覆盖和退后台后的脚本运行单独留证。未达标前不移除 `pageSizeCompat`。
 
 ### 正式版签名
 

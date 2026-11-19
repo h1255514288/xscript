@@ -9,7 +9,7 @@ contours), Pillow (_imaging, _imagingft/FreeType, _imagingmath, _imagingmorph) a
 (xscript.android.image) and built-in OCR run in one disposable project. OCR uses a synthetic image,
 without screen-capture permission. Exit is non-zero if a check fails or cannot be completed.
 The Python page size is reported independently of the emulator kernel page size; neither proves
-all APK libraries are natively aligned.
+all APK libraries are natively aligned. Timing is informational: host time includes HTTP and log polling.
 """
 import argparse
 import base64
@@ -27,18 +27,21 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SCRIPT = r'''
 import json, os, time, mmap
 checks = {}
+script_started = time.monotonic()
 
 def check(name, fn):
-    t = time.time()
+    t = time.monotonic()
     try:
         r = fn()
-        checks[name] = {"ok": r is not False, "ms": int((time.time() - t) * 1000), "detail": None if r in (True, None) else str(r)[:120]}
+        checks[name] = {"ok": r is not False, "ms": int((time.monotonic() - t) * 1000), "detail": None if r in (True, None) else str(r)[:120]}
     except Exception as e:
-        checks[name] = {"ok": False, "ms": int((time.time() - t) * 1000), "detail": (type(e).__name__ + ": " + str(e))[:200]}
+        checks[name] = {"ok": False, "ms": int((time.monotonic() - t) * 1000), "detail": (type(e).__name__ + ": " + str(e))[:200]}
 
 def emit_result():
-    print(RESULT_TAG + json.dumps({"page_size": mmap.PAGESIZE, "checks": checks}), flush=True)
+    print(RESULT_TAG + json.dumps({"page_size": mmap.PAGESIZE, "checks": checks,
+          "script_ms": round((time.monotonic() - script_started) * 1000)}), flush=True)
 
+imports_started = time.monotonic()
 try:
     import numpy as np
     import cv2
@@ -47,6 +50,8 @@ except Exception as error:
     checks["native library imports"] = {"ok": False, "detail": (type(error).__name__ + ": " + str(error))[:200]}
     emit_result()
     raise
+else:
+    checks["native library imports"] = {"ok": True, "ms": round((time.monotonic() - imports_started) * 1000)}
 
 def np_core():
     a = np.arange(12, dtype=np.float64).reshape(3, 4)
@@ -178,11 +183,13 @@ def require_idle(call):
         raise RuntimeError("another project is already running; stop it or use a disposable emulator")
 
 
-def probe(call, timeout=120):
+def probe(call, timeout=120, *, expected_app=None):
     # Correlate the log entry and clean up only a project we successfully created.
     name = "_native_e2e_" + uuid4().hex[:12]
     path = "/projects/" + name
     tag = f"NATIVE_RESULT {name} "
+    if expected_app is not None and call("GET", "/status").get("app_id") != expected_app:
+        raise RuntimeError("the connected HTTP service did not report the expected app ID")
     require_idle(call)
     created = call("POST", path, {})
     if created.get("ok") is not True or created.get("project") != name:
@@ -196,6 +203,7 @@ def probe(call, timeout=120):
             raise RuntimeError("device did not confirm upload of the probe project")
         since = call("GET", "/logs?since=0")["next"]
         require_idle(call)
+        launched_at = time.monotonic()
         started = call("POST", path + "/run", {})
         if started.get("running") is not True or started.get("project") != name:
             raise RuntimeError("device did not confirm startup of the probe project")
@@ -205,6 +213,7 @@ def probe(call, timeout=120):
             isinstance(item, dict) and type(item.get("ok")) is bool for item in checks.values()
         ) or result.get("page_size") not in (4096, 16384):
             raise RuntimeError("device returned invalid native probe results")
+        result["host_run_to_log_ms"] = round((time.monotonic() - launched_at) * 1000)
         return result
     finally:
         if call("DELETE", path).get("ok") is not True:
@@ -215,15 +224,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", nargs="?", default="http://127.0.0.1:9860")
     parser.add_argument("--json", type=Path, help="save machine-readable checks (also on failure)")
+    parser.add_argument("--expect-page-size", type=int, choices=(4096, 16384),
+                        help="fail if the Python runtime reports a different page size")
+    parser.add_argument("--expect-app-id", help="refuse to create a project in another installed app")
     args = parser.parse_args(argv)
     base = args.url.rstrip("/")
     os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
     report = {"passed": False}
     try:
-        result = probe(lambda *params: api(base, *params))
+        result = probe(lambda *params: api(base, *params), expected_app=args.expect_app_id)
         checks = {name: {**item, "detail": devauth.mask(item.get("detail") or "")}
                   for name, item in result["checks"].items()}
         report.update(page_size=result["page_size"], checks=checks, passed=all(item["ok"] for item in checks.values()))
+        for metric in ("script_ms", "host_run_to_log_ms"):
+            value = result.get(metric)
+            if type(value) is int and value >= 0:
+                report[metric] = value
+                print(f"{metric}: {value}")
+        if args.expect_page_size is not None and report["page_size"] != args.expect_page_size:
+            report.update(passed=False, error=f"Expected Python page size {args.expect_page_size}, got {report['page_size']}")
+            print("FAIL:", report["error"])
         print(f"Page size reported by Python: {report['page_size']} bytes")
         for name, item in checks.items():
             print(f"{'PASS' if item['ok'] else 'FAIL'} {name}: {item['detail']}")
