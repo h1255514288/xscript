@@ -7,14 +7,12 @@
 #   4. verifies both APKs: valid signature, signer certificate == the known release certificate, versionName, 16 KB readiness,
 #   5. builds the macOS arm64 desktop dmg on a macOS runner (job "desktop"; ad-hoc signed, not notarized) and fails unless
 #      the bundle's signature verifies deep+strict inside the finished dmg (a broken seal shows "XScript is damaged"),
-#   6. builds the Windows x64 setup.exe (job "desktop-windows"; not code-signed) and checks a silent install + --selftest,
+#   6. builds the Windows x64 setup.exe (not code-signed) and smoke-tests the packaged Electron app,
 #   7. creates the GitHub Release (notes = CHANGELOG section + the desktop first-open notes) with the APKs, the vsix,
 #      the dmg, the setup.exe and SHA256SUMS (covering all of them); plus desktop-update.json(.sig) for the desktop
 #      auto-update only when the DESKTOP_UPDATE_KEY secret exists and the client ships its public key (UPDATE_PUBLIC_KEYS).
-# Dry run: a pull request touching this workflow or desktop/app/packaging, or a manual run (workflow_dispatch), runs only
-# the desktop jobs: "desktop" builds and verifies the dmg, "desktop-windows" builds the setup.exe, installs it silently into
-# a temp folder, runs --selftest there and uninstalls; "desktop-update-feed" signs an update feed for both with a throwaway
-# key and checks it with the client's own verification code. All upload artifacts and never create a Release or a tag.
+# A dry run builds desktop artifacts and rehearses updates with throwaway keys. Windows uses test-only NSIS
+# installers, an isolated profile and a loopback feed on the disposable runner. No Release or tag is created.
 # Perf APK: a manual run with perf_apk=true skips the dmg and builds only the developer app as com.xscript.app.perf
 # (-Pxscript.appIdSuffix=.perf, arm64-v8a + x86_64), signed with the same secrets, verified (signer == release
 # certificate, package, 16 KB) and uploaded as the short-lived artifact "perf-apk" (1 day). It is for installing
@@ -28,7 +26,15 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    paths: [".github/workflows/release.yml", "desktop/app/packaging/**", "desktop/electron/**"]
+    paths:
+      - .github/workflows/release.yml
+      - desktop/app/packaging/**
+      - desktop/app/xscript_desktop/electron_host.py
+      - desktop/app/xscript_desktop/services/electron_updater.py
+      - desktop/app/xscript_desktop/services/updater.py
+      - desktop/electron/**
+      - scripts/electron_update_e2e.py
+      - scripts/electron_windows_update_e2e.py
   workflow_dispatch:
     inputs:
       perf_apk:
@@ -80,7 +86,7 @@ jobs:
           (cd desktop/frontend && npm ci)
           (cd desktop/electron && npm ci && npm test && npm run dist)
       - name: Smoke-test the packaged Electron app
-        run: desktop/electron/dist/mac-arm64/XScript.app/Contents/MacOS/XScript --smoke
+        run: node desktop/electron/scripts/smoke.cjs --packaged desktop/electron/dist/mac-arm64/XScript.app/Contents/MacOS/XScript
       - name: Rehearse signed Electron update and relaunch in a temporary install
         if: github.event_name != 'push'
         run: desktop/app/.venv/bin/python scripts/electron_update_e2e.py
@@ -95,7 +101,7 @@ jobs:
     name: desktop setup.exe (Windows x64)
     if: ${{ !inputs.perf_apk }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     defaults:
@@ -128,7 +134,10 @@ jobs:
           (cd desktop/frontend && npm ci)
           (cd desktop/electron && npm ci && npm test && npm run dist)
       - name: Smoke-test the packaged Electron app
-        run: desktop/electron/dist/win-unpacked/XScript.exe --smoke
+        run: node desktop/electron/scripts/smoke.cjs --packaged desktop/electron/dist/win-unpacked/XScript.exe
+      - name: Rehearse Windows NSIS update, rejection and manual recovery
+        if: github.event_name != 'push'
+        run: desktop/app/.venv/Scripts/python.exe scripts/electron_windows_update_e2e.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows-setup

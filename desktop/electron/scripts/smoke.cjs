@@ -3,11 +3,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+function smokeArgs(entry, args) {
+  return [...(entry ? [entry] : []), '--smoke', ...args];
+}
+
 function runSmoke(executable, entry, args = []) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'xscript-electron-smoke-'));
   try {
-    const result = spawnSync(executable, [entry, '--smoke', ...args], {
+    const result = spawnSync(executable, smokeArgs(entry, args), {
       windowsHide: true,
+      timeout: 90000,
       stdio: 'inherit',
       env: { ...process.env, XSCRIPT_SMOKE_PROFILE: profile },
     });
@@ -22,11 +27,17 @@ function runSmoke(executable, entry, args = []) {
 
 if (require.main === module) {
   try {
-    process.exitCode = runSmoke(require('electron'), path.resolve(__dirname, '..'), process.argv.slice(2));
+    const args = process.argv.slice(2);
+    if (args[0] === '--packaged') {
+      if (!args[1]) throw new Error('--packaged requires an executable path');
+      process.exitCode = runSmoke(path.resolve(args[1]), null, args.slice(2));
+    } else {
+      process.exitCode = runSmoke(require('electron'), path.resolve(__dirname, '..'), args);
+    }
   } catch (error) {
     console.error('Electron smoke failed:', error.message);
     process.exitCode = 1;
   }
 }
 
-module.exports = { runSmoke };
+module.exports = { runSmoke, smokeArgs };

@@ -11,7 +11,7 @@ const smoke = process.argv.includes('--smoke');
 const smokeProfile = smoke && process.env.XSCRIPT_SMOKE_PROFILE;
 const devUrl = !smoke && !app.isPackaged && process.env.XSCRIPT_DEV_URL;
 if (smoke) {
-  if (app.isPackaged || !smokeProfile || !path.isAbsolute(smokeProfile)) throw new Error('Use npm run smoke from the Electron source checkout');
+  if (!smokeProfile || !path.isAbsolute(smokeProfile)) throw new Error('Use scripts/smoke.cjs to run Electron smoke with an isolated profile');
   app.setPath('userData', smokeProfile);
   app.setPath('sessionData', smokeProfile);
 }
@@ -19,7 +19,12 @@ if (devUrl && !/^http:\/\/(localhost|127\.0\.0\.1):\d+\/?$/.test(devUrl)) throw 
 let backend, mainWindow, serviceDataDir;
 let quitting = false, exitCode = 0, smokePassed = false;
 const dataFlag = process.argv.indexOf('--data-dir');
-const cliDataDir = dataFlag >= 0 ? process.argv[dataFlag + 1] : undefined;
+const cliDataDir = dataFlag >= 0 && process.argv[dataFlag + 1] ? path.resolve(process.argv[dataFlag + 1]) : undefined;
+if (!smoke && cliDataDir) {
+  fs.mkdirSync(cliDataDir, { recursive: true });
+  app.setPath('userData', cliDataDir);
+  app.setPath('sessionData', cliDataDir);
+}
 const toolWindows = new Set();
 const embeddedToolOrigins = new Set();
 const embeddedConsoleOrigins = new Set();
@@ -100,7 +105,8 @@ function startBackend() {
   args.push('--data-dir', dataDir, '--app-version', app.getVersion());
   if (app.isPackaged) args.push('--electron-executable', process.execPath, '--electron-pid', String(process.pid));
   if (smoke) args.push('--memory-secrets');
-  const updateEnv = smoke ? { XSCRIPT_UPDATE_PUBKEY: '' } : updateEnvironment();
+  const updateEnv = updateEnvironment();
+  if (smoke) updateEnv.XSCRIPT_UPDATE_PUBKEY = '';  // do not contact an update feed
   backend = new Backend(command, args, { cwd: app.isPackaged ? process.resourcesPath : pythonRoot, env: { ...process.env, ...updateEnv, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
   backend.on('native', native);
   backend.on('message', json => {
@@ -149,7 +155,7 @@ async function createWindow() {
   await mainWindow.loadURL(devUrl || 'xsapp://app/index.html');
 }
 app.whenReady().then(async () => {
-  if (!smoke) {
+  if (!smoke && !cliDataDir) {
     const profile = process.platform === 'darwin' ? path.join(app.getPath('appData'), 'XScript')
       : process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'XScript')
       : path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local/share'), 'xscript');
@@ -216,6 +222,7 @@ app.whenReady().then(async () => {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (!ready) throw new Error('Renderer did not complete service handshake');
+    console.log(`Electron isolated-profile startup to renderer handshake: ${Math.round(process.uptime() * 1000)} ms`);
     if (process.env.XSCRIPT_SMOKE_DEVICE) {
       const address = JSON.stringify(process.env.XSCRIPT_SMOKE_DEVICE);
       await mainWindow.webContents.executeJavaScript(`new Promise((resolve, reject) => {

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { runSmoke } = require('../scripts/smoke.cjs');
+const { runSmoke, smokeArgs } = require('../scripts/smoke.cjs');
 
 for (const exitCode of [0, 7]) {
   test(`smoke preserves child exit ${exitCode} and removes only its temporary profile`, t => {
@@ -27,3 +27,8 @@ for (const exitCode of [0, 7]) {
     assert.equal(fs.existsSync(entry), true);
   });
 }
+
+test('packaged smoke does not pass a source entry point', () => {
+  assert.deepEqual(smokeArgs(null, ['--forwarded-option']), ['--smoke', '--forwarded-option']);
+  assert.deepEqual(smokeArgs('entry', []), ['entry', '--smoke']);
+});

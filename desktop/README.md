@@ -322,4 +322,6 @@ macOS 真实升级演练（临时密钥、临时安装目录，不修改 `/Appli
 desktop/app/.venv/bin/python scripts/electron_update_e2e.py
 ```
 
-演练构建两个版本、启动本地签名更新源、下载并替换旧应用，检查新版重新启动、签名完整性和完整前端/Python 握手。Windows NSIS 参数已有测试，安装重启仍需 Windows 真机验证。macOS 正式签名、公证与 Gatekeeper 分发验证仍需发布证书。
+演练构建两个版本、启动本地签名更新源、下载并替换旧应用，检查新版重新启动、签名完整性和完整前端/Python 握手。Windows 发布 dry run 另有隔离的 NSIS 演练：静默安装、拒绝错误签名和错误摘要、通过有效测试源升级并重新启动、使用旧安装包手工恢复，并检查同一 Chromium 配置中的更新偏好和合成流程草稿。演练用独立应用 ID 和一次性更新签名密钥，不提供 Windows 安装包的 Authenticode 签名，也不启用自动降级。macOS 正式签名、公证与 Gatekeeper 分发验证仍需发布证书。
+
+对已打包应用单独冒烟时，执行 `node desktop/electron/scripts/smoke.cjs --packaged <应用可执行文件>`。脚本隔离 Chromium 和 Python 的数据目录，并记录进程启动到页面与 Python 握手完成的耗时。

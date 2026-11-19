@@ -104,7 +104,7 @@ def main():
             os.kill(started['pid'], signal.SIGTERM)
             time.sleep(1)
             run(['codesign', '--verify', '--deep', '--strict', installed])
-            run([installed / 'Contents/MacOS/XScript', '--smoke'], timeout=60)
+            run(['node', ELECTRON / 'scripts/smoke.cjs', '--packaged', installed / 'Contents/MacOS/XScript'], timeout=100)
             print(f'PASS: Electron {version} → signed feed → verified download → bundle swap → {newer} relaunched → packaged smoke', flush=True)
         finally:
             if process and process.poll() is None:
