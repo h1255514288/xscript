@@ -56,3 +56,19 @@
 - 本机实际 Debug APK 再检为 206 个 ELF、46 个低于 16 KB，ZIP 对齐通过；普通模式退出 `0`，严格模式退出 `1`。APK SHA-256 为 `22d34d06c511fd6a49a8ceed266ee1c4f96d8ff96611c45e88cf23a11cf81dc5`，wheel 审计及 APK 报告在本机忽略目录 `build/android-16kb-20261119/`。
 - 新增 API 36 x86_64 16 KB 夜间 CI 分支，使用 Google 官方系统镜像。验收从实际系统读取 `PAGE_SIZE`，使用现有 HTTP 接口运行隔离的合成数据样例，覆盖 NumPy 数值、OpenCV 图像、Pillow/FreeType 和内置 OCR。静态 APK、系统页大小和运行结果单独记录，步骤见 [Android 开发说明](../../android/README.md#16-kb-模拟器运行验收)。
 - 本机 ADB 无设备，模拟器硬件加速检查失败；未安装系统组件或更改系统设置。74 项相关本机测试及仓库检查通过；已用模拟 ADB 核对编排（4 KB 在安装前拒绝，16 KB 分支传播失败并释放端口转发）。远端 CI 未运行，真实 16 KB 运行、ARM64 和后台保活均未验收。
+
+
+## 后续：交付优化与本地复验
+
+版本仍为 `0.6.1`；默认应用 ID、更新源、签名信任配置、Python 版本和公共接口不变。下面的本地验证不代表已推送、已发布或用户验收通过。
+
+| 验收方向 | 实际结果和入口 |
+| --- | --- |
+| Android 4 KB 运行 | Android 14 x86_64 模拟器采用独立 Debug 包 `com.xscript.app.nativeproof` 并经 ADB 回环访问。实际内核与 Python 均报告 4096 字节；冷启动和退后台后各通过 13 项原生运行检查，回前台为热启动。合成 OCR 没有读屏；测试 App 已卸载，原 App 保留。Nightly 同时保存 4 KB / 16 KB 分支的各自报告。 |
+| Android 原生 16 KB | 双 ABI Debug APK（91,303,934 字节）构建、ZIP 对齐通过；严格检查仍拒绝 206 个 ELF 中的 46 个。新增 [wheel 候选审计入口](../../android/README.md#原生-16-kb-wheel-候选验收)，复查 14 个官方 wheel，4 个包的库均对齐、10 个包仍有不对齐库；无可直接替代的完整依赖集。真实 16 KB 模拟器运行、ARM64 真机、Android 新版本覆盖及原生 wheel 重编译尚未完成。 |
+| Windows x64 | 修复 electron-builder 尝试生成未使用的更新元数据导致的打包退出错误；本机构建 `xscript-desktop-v0.6.1-windows-x64-setup.exe` 成功。在打包后的应用目录运行 React → preload → Python 烟测；本地回环实际拒绝错误签名及错误摘要，未调用安装器。合成流程草稿和更新偏好在独立配置中跨两次启动保留。发布 dry run 加入真实 NSIS 新装、正确签名源升级和旧包手工恢复演练，未在隔离 Windows runner 执行；不等价于 Authenticode、macOS 公证或真实升级通过。 |
+| PyCharm | 修复状态栏连接入口的废弃 API 使用，仍共用同一连接对话框。`test buildPlugin verifyPlugin` 实际运行，87 项通过；Verifier 1.411 对 PyCharm Community 2024.2.6（`PC-242.26775.22`）及 2025.1.6（`PC-251.29188.22`）均给出 `Compatible`，不再报告原有废弃调用。CI 失败时也保留 Verifier 报告。未把插件安装到用户日常 IDE。 |
+| 私有 OSS/COS | 后台回归同时覆盖两个私有存储分支：重定向不缓存，回源绕开云端，结果校验签名清单中的大小及 SHA-256，存储失败不泄漏 SDK 凭据。17 项相关测试通过（含 2 个供应商子用例）；真实测试桶和设备端到端尚未执行，见 [隔离验收清单](../HOT_UPDATE_OSS.md#oss--cos-隔离验收清单)。 |
+| 性能基线 | 4 KB 模拟器首次 Activity 启动 569 ms，首轮原生导入 280 ms，脚本内 438 ms，宿主侧含轮询 1046 ms；Windows 打包版空白配置到完整握手单次 426 ms。这些是当前机器样本，不是性能提升比例或发布门槛。 |
+
+补充检查：85 项脚本相关单元测试、8 项 Electron Node 测试、43 项桌面更新 Python 测试通过（3 项 macOS 专用跳过），仓库生成物和文档检查通过。本机性能及运行报告写入忽略的 `build/`，不提交二进制产物、测试配置或设备资料。

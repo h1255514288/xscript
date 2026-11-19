@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -19,7 +20,7 @@ import pgtest  # noqa: E402
 pgtest.install()
 
 from fastapi.testclient import TestClient  # noqa: E402
-from xscript_server import licensing, oss  # noqa: E402
+from xscript_server import licensing, oss, update_storage  # noqa: E402
 from xscript_server.app import create_app  # noqa: E402
 from xscript_server.config import Config  # noqa: E402
 from xscript_server.db import Database  # noqa: E402
@@ -161,6 +162,46 @@ class HotUpdateDeliveryTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["url"], response.json()["fallback_url"])
         self.assertNotIn("synthetic-secret", " ".join(logs.output))
+
+    def test_private_oss_and_cos_redirect_and_explicit_origin_share_signed_payload(self):
+        version = self.upload()
+        context = self.client.app.state.ctx
+        original = context.config
+        for provider, region, endpoint in (("oss", "cn-hangzhou", "https://oss.example.test"),
+                                           ("cos", "ap-guangzhou", "")):
+            with self.subTest(provider=provider):
+                context.config = replace(original, update_storage=update_storage.UpdateStorage(
+                    provider=provider, region=region, endpoint=endpoint, bucket="test-bucket",
+                    access_key="synthetic-id", secret_key="synthetic-secret",
+                ))
+                try:
+                    public_key = self.client.get("/api/cards/public-key").json()["public_key"]
+                    signed_url = "https://objects.example.test/test.zip?signature=synthetic"
+                    with mock.patch.object(update_storage, f"_{provider}_url", return_value=signed_url) as sign:
+                        data = self.update().json()
+                        manifest = licensing.verify(public_key, data["manifest"])
+                        self.assertEqual(manifest["version_code"], version["version_code"])
+                        self.assertEqual(data["fallback_url"], data["url"] + "?source=true")
+                        sign.assert_not_called()  # Manifest polling never waits for private cloud I/O.
+                        primary = self.client.get(data["url"], follow_redirects=False)
+                        self.assertEqual(primary.status_code, 302)
+                        self.assertEqual(primary.headers["location"], signed_url)
+                        self.assertEqual(primary.headers["cache-control"], "no-store")
+                        sign.assert_called_once()
+                        self.assertEqual(sign.call_args.args[2], context.config.update_storage.object_key(manifest["sha256"]))
+                        origin = self.client.get(data["fallback_url"])
+                        sign.assert_called_once()  # Explicit retry must not go to the failed cloud again.
+                    with mock.patch.object(update_storage, f"_{provider}_url", side_effect=OSError("synthetic-secret")), \
+                            self.assertLogs(scripts.log, level="WARNING") as logs:
+                        unavailable = self.client.get(data["url"], follow_redirects=False)
+                    self.assertNotIn("synthetic-secret", " ".join(logs.output))
+                    for response in (origin, unavailable):
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.headers["cache-control"], "no-store")
+                        self.assertEqual(len(response.content), manifest["size"])
+                        self.assertEqual(hashlib.sha256(response.content).hexdigest(), manifest["sha256"])
+                finally:
+                    context.config = original
 
     def test_obsolete_prewarm_skips_unpublished_or_replaced_version(self):
         version = self.upload(False)
