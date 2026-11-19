@@ -7,7 +7,7 @@ usage: scripts/device_float_e2e.py SERIAL DEVICE_URL      e.g. emulator-5556 htt
 Grants the overlay with `appops set <pkg> SYSTEM_ALERT_WINDOW`, runs a script, presses HOME and checks the
 window with `dumpsys window` (title XScriptFloat, TYPE_APPLICATION_OVERLAY) and `/status` -> overlay;
 taps the pill to expand it, taps 日志/打开/隐藏, drags it to the other edge (snap + remembered, never over the
-status / navigation bar), taps 停止 and checks the script really stopped; checks the idle ball (small, dimmed), the
+status / navigation bar), taps 停止 and checks the script really stopped; checks the idle ball (43.2dp, dimmed), the
 48dp touch targets, the error flash after a failed run, FloatWindow.add_menu buttons (tap → script callback, 
 remove_system), per-orientation position, rebuild after a font-size / dark-mode change and the ticker's CPU use;
 checks it is hidden while the app is on screen, that "后台一直显示" shows the idle pill, that mode "关闭" and a
@@ -362,12 +362,12 @@ def flow():
     t2 = [t for t in node_texts() if re.fullmatch(r"\d+:\d\d", t)]
     check(bool(t1) and bool(t2) and t1 != t2, "timer advances", (t1, t2))
 
-    # 3 idle: shrinks to a dimmed 48dp ball at the same edge
+    # 3 idle: shrinks to a dimmed 43.2dp ball at the same edge
     check(wait(lambda: overlay()["state"] == "ball", 8), "after ~3 s idle the pill shrinks to the ball", overlay())
     check(time.time() - t_shown >= 2.5, "…not earlier than the idle delay", time.time() - t_shown)
     time.sleep(0.5)
     o = overlay()
-    check(abs(o["width"] - dp(48)) <= 2 and abs(o["height"] - dp(48)) <= 2, "ball is 48dp x 48dp (touch target)", (o["width"], o["height"], dp(48)))
+    check(abs(o["width"] - dp(43.2)) <= 2 and abs(o["height"] - dp(43.2)) <= 2, "ball is 43.2dp x 43.2dp (10% smaller)", (o["width"], o["height"], dp(43.2)))
     check(o["alpha"] < 0.7, "ball is dimmed", o)
     check(inside_safe_area(o, st) and (o["x"] == i["left"] or o["x"] + o["width"] == st["width"] - i["right"]), "ball stays docked at the edge", o)
     shot("ball")

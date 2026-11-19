@@ -1,0 +1,36 @@
+.settings-page { min-width: 0; }
+.settings-page .settings-category-summary { margin: 4px 0 12px; }
+.settings-page .settings-category-summary h4 { margin: 0 0 6px; }
+.settings-page .settings-category-summary .ant-typography { overflow-wrap: anywhere; }
+.settings-page .settings-category-summary p { margin-bottom: 0; }
+.settings-page .settings-category-select { display: grid; gap: 6px; margin-bottom: 18px; }
+.settings-page .settings-category-select > label, .settings-page .settings-input-label { display: block; margin-bottom: 6px; font-weight: 500; }
+.settings-page .settings-category-select .ant-select { width: 100%; }
+.settings-page .settings-stack { display: grid; gap: 24px; }
+.settings-page .settings-basic-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; gap: 24px; }
+.settings-page .settings-basic-grid > *, .settings-page .settings-stack > *, .settings-page .ant-tabs-content-holder, .settings-page .ant-card-body { min-width: 0; }
+.settings-page .settings-public-key { grid-column: 1 / -1; }
+.settings-page .settings-key-copy { margin-top: 10px; }
+.settings-page .settings-notice { margin: 12px 0; }
+.settings-page .settings-actions { margin-top: 12px; }
+.settings-page .settings-ai-status { margin-bottom: 18px; }
+.settings-page .settings-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.settings-page .settings-access .ant-descriptions-item-label { width: 138px; }
+.settings-page .settings-access .ant-descriptions-view > table { table-layout: fixed; width: 100%; }
+.settings-page .settings-access .ant-descriptions-item-label, .settings-page .settings-access .ant-descriptions-item-content { min-width: 0; }
+.settings-page .settings-access .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.settings-page .ant-descriptions-item-content, .settings-page .ant-form-item-extra, .settings-page .mono { overflow-wrap: anywhere; word-break: break-word; }
+.settings-page .ant-alert-content { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 1199px) {
+  .settings-page .settings-basic-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 575px) {
+  .settings-page .settings-stack, .settings-page .settings-basic-grid { gap: 16px; }
+  .settings-page .settings-field-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .settings-access .ant-descriptions-item-label { width: auto; }
+  .settings-page .ant-card-head { padding-inline: 16px; }
+  .settings-page .ant-card-body { padding: 16px; }
+  .settings-page .ant-alert { align-items: flex-start; flex-wrap: wrap; }
+  .settings-page .ant-alert-actions { margin: 8px 0 0 26px; }
+  .settings-page .settings-category-summary h4 { font-size: 17px; }
+}

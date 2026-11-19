@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -72,9 +74,52 @@ class ThemeTokensTest {
 
     @Test
     fun themeIsMaterial3DayNight() {
-        val themes = File(res, "values/themes.xml").readText()
-        assertTrue(themes, Regex("""name="Theme.Xscript" parent="Theme.Material3.DayNight""").containsMatchIn(themes))
-        assertFalse("status bar icons must follow the mode", themes.contains("windowLightStatusBar\">true"))
+        for (version in listOf("values", "values-v27")) {
+            val (parent, items) = resolvedTheme(version)
+            assertEquals("$version must retain Material 3 DayNight", "Theme.Material3.DayNight.NoActionBar", parent)
+            assertEquals("$version status icons must follow the mode", "@bool/xscript_light_bars", items["android:windowLightStatusBar"])
+        }
+    }
+
+    /** Resolve the selected resource and its local parents, as Android does for this theme. */
+    private fun resolvedTheme(version: String): Pair<String, Map<String, String>> {
+        val styles = linkedMapOf<String, Element>()
+        for (dir in listOf("values", version).distinct()) {
+            val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$dir/themes.xml"))
+            val nodes = document.getElementsByTagName("style")
+            for (i in 0 until nodes.length) {
+                val style = nodes.item(i) as Element
+                styles[style.getAttribute("name")] = style
+            }
+        }
+        var parent = "Theme.Xscript"
+        val chain = mutableListOf<Element>()
+        val visited = mutableSetOf<String>()
+        while (parent in styles) {
+            assertTrue("theme inheritance cycle at $parent", visited.add(parent))
+            val style = styles.getValue(parent)
+            chain.add(style)
+            parent = style.getAttribute("parent")
+        }
+        val items = linkedMapOf<String, String>()
+        for (style in chain.asReversed()) {
+            val nodes = style.getElementsByTagName("item")
+            for (i in 0 until nodes.length) {
+                val item = nodes.item(i) as Element
+                items[item.getAttribute("name")] = item.textContent
+            }
+        }
+        return parent to items
+    }
+
+    @Test
+    fun navigationIconsHaveReadableApi26FallbackAndFollowTheThemeFromApi27() {
+        val legacy = resolvedTheme("values").second
+        assertEquals("@android:color/black", legacy["android:navigationBarColor"])
+        assertFalse("API 26 cannot request dark navigation icons", "android:windowLightNavigationBar" in legacy)
+        val modern = resolvedTheme("values-v27").second
+        assertEquals("@color/xscript_bg", modern["android:navigationBarColor"])
+        assertEquals("@bool/xscript_light_bars", modern["android:windowLightNavigationBar"])
     }
 
     @Test

@@ -2,11 +2,13 @@ package com.xscript.app.pack
 
 import android.app.Activity
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.xscript.app.BuildConfig
+import com.xscript.app.permission.SettingsNavigator
+import com.xscript.app.permission.SettingsRoutes
 import com.xscript.app.runtime.LogBuffer
 import org.json.JSONObject
 import java.io.File
@@ -168,26 +170,32 @@ object AppOps {
 
     /** Hand [apk] to the system installer. Returns a user-facing problem, or null when the installer was opened. */
     fun install(activity: Activity, apk: File): String? {
-        if (!activity.packageManager.canRequestPackageInstalls()) {
-            activity.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName)),
-            )
-            return "请先允许本应用安装未知应用，然后再点「下载并安装」"
-        }
-        val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", apk)
-        activity.startActivity(
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return AppOpsLaunch.install(
+            activity.packageManager.canRequestPackageInstalls(),
+            openSettings = { SettingsNavigator.open(activity, SettingsRoutes.Target.INSTALL_PACKAGES) },
+            openInstaller = {
+                val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", apk)
+                startExternal(activity, Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
             },
         )
-        return null
     }
 
     /** No in-app download (external link): open it in the browser. */
-    fun openExternal(activity: Activity, u: AppOpsModel.Update) {
-        val url = AppOpsModel.resolveUrl(server(), u.url) ?: return
-        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    fun openExternal(activity: Activity, u: AppOpsModel.Update): String? {
+        val url = AppOpsModel.resolveUrl(server(), u.url) ?: return "下载地址无效，请稍后重新检查更新"
+        return AppOpsLaunch.external {
+            startExternal(activity, Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    private fun startExternal(activity: Activity, intent: Intent): Boolean = try {
+        activity.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
     }
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")

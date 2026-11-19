@@ -24,6 +24,10 @@ import { emptyLogCursor, flowEdges, followLogs, LOG_POLL_MS, pictureOf, readTrac
 import { buildRun, readRuns, rememberRun, runLine, writeRuns, type FlowRun } from "../flow/runs";
 import { literalPreview, rememberRuns, retryStep, stepSnippet } from "../flow/step";
 import { deployPlan, pushPlan } from "../flow/deploy";
+import { captureDeployedBuild, createTraceReport, type DeployedFlowBuild } from "../flow/report";
+import { collectFlowRequirements } from "../flow/requirements";
+import { evaluateRuntime, type FlowPreflight } from "../flow/preflight";
+import { FlowPreflightPanel } from "./FlowPreflightPanel";
 import { errorLine } from "../errors";
 import { drive, traceText, type FlowDebug } from "../flow/session";
 import { statementRefs, xflowContext } from "../flow/xflow-language";
@@ -666,18 +670,22 @@ function toCanvas(
   };
 }
 
-/** The flow kept from the last visit (its editor text, else its last valid text), or the sample. */
-function bootFlow(): { sync: ReturnType<typeof createDslSync>; layout: FlowLayout | null } {
+/** Restore the raw editor text; use the last valid graph only as the canvas fallback. */
+function bootFlow(): { sync: ReturnType<typeof createDslSync>; text: string; error: string; layout: FlowLayout | null } {
   const kept = readDraft();
+  let sync: ReturnType<typeof createDslSync> | null = null;
   for (const source of kept ? [kept.text, kept.valid] : []) {
     try {
-      const sync = createDslSync(parse(source));
-      return { sync, layout: kept ? retainLayout(kept.layout, sync.graph) : null };
+      sync = createDslSync(parse(source));
+      break;
     } catch {
-      // try the last valid text, then the sample
+      // Try the last valid graph, then the sample, without discarding unfinished text.
     }
   }
-  return { sync: createDslSync(parse(SAMPLE_FLOW)), layout: null };
+  sync ??= createDslSync(parse(SAMPLE_FLOW));
+  const restored = kept ? sync.fromText(kept.text) : null;
+  return { sync, text: kept?.text ?? sync.text, error: restored?.error ?? "",
+    layout: kept ? retainLayout(kept.layout, sync.graph) : null };
 }
 
 export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {}) {
@@ -694,14 +702,19 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
   const [runs, setRuns] = useState<FlowRun[]>(() => readRuns());
   const cacheEdited = useRef(new Set<string>());
   const logCursor = useRef<LogCursor>(emptyLogCursor());
+  const logDeviceId = useRef("");
+  const logRevision = useRef(0);
+  const currentDeviceId = useRef(devId);
+  currentDeviceId.current = devId;
+  useEffect(() => { logRevision.current += 1; }, [devId]);
   const [boot] = useState(bootFlow);
   const sync = useRef(boot.sync);
-  const [text, setText] = useState(sync.current.text);
+  const [text, setText] = useState(boot.text);
   const [graph, setGraph] = useState<FlowGraph>(sync.current.graph);
   const [picked, setPicked] = useState<string[]>([]);
   const [focus, setFocus] = useState<CanvasFocus | null>(null);
-  const [note, setNote] = useState("");
-  const [parseError, setParseError] = useState("");
+  const [note, setNote] = useState(boot.error ? t.flow.parseError : "");
+  const [parseError, setParseError] = useState(boot.error);
   const [layout, setLayout] = useState<FlowLayout>(() => initialLayout ?? boot.layout ?? layoutFromGraph(sync.current.graph));
   const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState("");
@@ -723,6 +736,12 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
   const hintRef = useRef("");
   const [scope, setScope] = useState<string | null>(null);
   const [traceLog, setTraceLog] = useState("");
+  const [traceDeviceId, setTraceDeviceId] = useState("");
+  const [traceSource, setTraceSource] = useState<"device-follow" | "pasted-trace" | "editor-preview">("pasted-trace");
+  const [deployedBuild, setDeployedBuild] = useState<DeployedFlowBuild | null>(null);
+  const [includeDeviceEvidence, setIncludeDeviceEvidence] = useState(false);
+  const [exportingReport, setExportingReport] = useState(false);
+  const reportBusy = useRef(false);
   const [traceAt, setTraceAt] = useState<number | null>(null);
   const [traceNow, setTraceNow] = useState(() => Date.now());
   const [trial, setTrial] = useState<{ code: string; line: string; busy?: boolean } | null>(null);
@@ -732,6 +751,22 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
   // after later edits, because the device keeps running that build until the next deploy.
   const [deployedMap, setDeployedMap] = useState<FlowSourceMap | null>(null);
   const [deploying, setDeploying] = useState(false);
+  const [checkingRuntime, setCheckingRuntime] = useState(false);
+  const [runtimeResult, setRuntimeResult] = useState<FlowPreflight | null>(null);
+  const [pendingRuntime, setPendingRuntime] = useState<{ key: string; signature: string } | null>(null);
+  const runtimeBusy = useRef(false);
+  const runtimeRequest = useRef(0);
+  const runtimeKey = JSON.stringify([devId, text, graph]);
+  const runtimeCurrent = useRef(runtimeKey);
+  if (runtimeCurrent.current !== runtimeKey) {
+    runtimeRequest.current += 1;
+    runtimeCurrent.current = runtimeKey;
+  }
+  useEffect(() => {
+    setRuntimeResult(null);
+    setPendingRuntime(null);
+  }, [runtimeKey]);
+  useEffect(() => () => { runtimeRequest.current += 1; }, []);
   const sawRunning = useRef(false);
   const [session, setSession] = useState<FlowDebug | null>(null);
   const [library, setLibrary] = useState<LibraryMode>("auto");
@@ -786,7 +821,7 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     };
   }, []);
   const [bottomH, setBottomH] = useState(240);
-  const [dock, setDock] = useState<"text" | "python" | "breaks" | "trace" | "problems">("text");
+  const [dock, setDock] = useState<"text" | "python" | "breaks" | "trace" | "problems" | "runtime">("text");
   const [lineDraft, setLineDraft] = useState("");
   const [lineEdit, setLineEdit] = useState(false);
   const reducedMotion = useMemo(() => {
@@ -868,14 +903,21 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     let timer: number | undefined;
     const tick = async () => {
       try {
-        const page = await services.api.logs(devId, logCursor.current.next ?? 0);
+        const revision = logRevision.current;
+        const cursor = logDeviceId.current === devId ? logCursor.current : emptyLogCursor();
+        const page = await services.api.logs(devId, cursor.next ?? 0);
         if (stop) return;
-        const next = followLogs(logCursor.current, page);
-        logCursor.current = next;
-        setTraceLog(next.trace);
-        setTraceAt(Date.now());
-        setTraceNow(Date.now());
-        setUserLog(next.user);
+        if (revision === logRevision.current) {
+          const next = followLogs(cursor, page);
+          logCursor.current = next;
+          logDeviceId.current = devId;
+          setTraceLog(next.trace);
+          setTraceAt(Date.now());
+          setTraceNow(Date.now());
+          setUserLog(next.user);
+          setTraceDeviceId(devId);
+          setTraceSource("device-follow");
+        }
       } catch {
         // The device can drop offline between polls. The next tick tries again.
       }
@@ -888,6 +930,28 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     };
   }, [follow, services, devId]);
 
+  const exportReport = async () => {
+    if (!services?.inShell || reportBusy.current) return;
+    // Freeze before opening a native save dialog; live polling may continue meanwhile.
+    const report = createTraceReport({
+      flow: graph.name, source: traceSource,
+      deviceId: traceDeviceId, createdAt: Date.now(), trace: traceLog, logs: userLog,
+      logGaps: traceDeviceId ? logCursor.current.gap : undefined, build: deployedBuild,
+    });
+    reportBusy.current = true;
+    setExportingReport(true);
+    try {
+      const result = await services.api.exportFlowReport(report, Boolean(traceDeviceId && includeDeviceEvidence));
+      setNote(result.saved
+        ? t.flow.reportSaved(result.path ?? "") + (result.warnings?.length ? " · " + result.warnings.join("; ") : "")
+        : t.flow.reportCancelled);
+    } catch (err) {
+      setNote(t.flow.reportFailed(errorLine(err)));
+    } finally {
+      reportBusy.current = false;
+      setExportingReport(false);
+    }
+  };
   const recordRun = () => {
     const events = readTrace(traceLog).events;
     if (!events.length) {
@@ -914,9 +978,20 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     }
     setNote("");
   };
-  const runOnDevice = async () => {
+  const checkOrRun = async (run: boolean, approved?: { key: string; signature: string }) => {
+    if (runtimeBusy.current) return;
     if (!services || !devId) {
       setNote(t.flow.noDevice);
+      return;
+    }
+    if (textRef.current !== sync.current.text || parseError) {
+      setNote(t.flowPreflight.parse);
+      return;
+    }
+    const key = runtimeCurrent.current;
+    if (approved && approved.key !== key) {
+      setPendingRuntime(null);
+      setNote(t.flowPreflight.stale);
       return;
     }
     const plan = deployPlan(graphRef.current, specs, layoutRef.current);
@@ -924,32 +999,78 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
       setNote(plan.reason === "name" ? t.flow.deployBadName(plan.detail) : t.flow.deployCompile(plan.detail));
       return;
     }
-    setDeploying(true);
-    setNote(t.flow.deploying(plan.project));
+    let runLogRevision = logRevision.current;
+    const ownsTrace = () => runLogRevision === logRevision.current && currentDeviceId.current === devId;
+    runtimeBusy.current = true;
+    const ticket = ++runtimeRequest.current;
+    const current = () => runtimeCurrent.current === key && ticket === runtimeRequest.current;
+    const requireCurrent = () => { if (!current()) throw new Error(t.flowPreflight.stale); };
+    setCheckingRuntime(true);
+    setRuntimeResult(null);
+    setPendingRuntime(null);
+    setNote(t.flowPreflight.checking);
+    let stage: "check" | "deploy" = "check";
     try {
-      const pushed = await pushPlan(services.api, devId, plan);
+      const snapshot = await services.api.checkFlowRuntime(devId);
+      if (!current()) { setNote(t.flowPreflight.stale); return; }
+      if (snapshot.deviceId !== devId) throw new Error("Device status response does not match the selected device");
+      const result = evaluateRuntime(snapshot, collectFlowRequirements(graphRef.current, specs));
+      setRuntimeResult(result);
+      setCheckingRuntime(false);
+      const signature = JSON.stringify(result.checks);
+      if (!run || result.blocked || result.review && approved?.signature !== signature) {
+        if (run && !result.blocked) setPendingRuntime({ key, signature });
+        setDock("runtime");
+        setNote("");
+        return;
+      }
+      setDeploying(true);
+      stage = "deploy";
+      setNote(t.flow.deploying(plan.project));
+      const pushed = await pushPlan(services.api, devId, plan, requireCurrent);
+      requireCurrent();
       if (!pushed.ok) {
         setNote(t.flow.deployForeign(plan.project));
         return;
       }
-      // Follow from the current end of the device log, so the trace shows this run only.
+      // Begin at the current end of the global log; other projects can still write to it.
       const page = await services.api.logs(devId, 0);
-      logCursor.current = { ...emptyLogCursor(), next: page.next };
-      setTraceLog("");
-      setUserLog([]);
+      requireCurrent();
+      // A paste, preview, follow toggle or device switch while deploying owns the panel now.
+      if (ownsTrace()) {
+        logRevision.current += 1;
+        runLogRevision = logRevision.current;
+        logDeviceId.current = devId;
+        logCursor.current = { ...emptyLogCursor(), next: page.next };
+        setTraceLog("");
+        setUserLog([]);
+        setTraceDeviceId("");
+        setTraceSource("pasted-trace");
+      }
+      setDeployedBuild(null);
+      setDeployedMap(null);
       sawRunning.current = false;
       const ran = await services.api.run(devId, plan.project);
       if (ran.error) {
         setNote(t.flow.deployFailed(ran.error));
         return;
       }
-      setDeployedMap(plan.map);
+      // Retain a stop target if the authorized run succeeded while the user switched away.
       setOnDevice({ project: plan.project, devId });
-      setFollow(true);
+      setDeployedBuild(captureDeployedBuild(plan, devId, Date.now()));
+      if (!current()) { setNote(t.flowPreflight.stale); return; }
+      setDeployedMap(plan.map);
+      if (ownsTrace()) {
+        setTraceDeviceId(devId);
+        setTraceSource("device-follow");
+        setFollow(true);
+      }
       setNote(t.flow.deployed(plan.project));
     } catch (err) {
-      setNote(t.flow.deployFailed(errorLine(err)));
+      setNote(current() ? (stage === "deploy" ? t.flow.deployFailed(errorLine(err)) : t.flowPreflight.failed(errorLine(err))) : t.flowPreflight.stale);
     } finally {
+      runtimeBusy.current = false;
+      setCheckingRuntime(false);
       setDeploying(false);
     }
   };
@@ -985,10 +1106,12 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
       setNote(t.flow.noDevice);
       return;
     }
-    setFollow((cur) => {
-      if (!cur) logCursor.current = emptyLogCursor();
-      return !cur;
-    });
+    logRevision.current += 1;
+    if (!follow) {
+      logDeviceId.current = "";
+      logCursor.current = emptyLogCursor();
+    }
+    setFollow((cur) => !cur);
   };
   useEffect(() => {
     if (traceAt === null) return;
@@ -1114,6 +1237,8 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
       typing.current = true;
     }
     textRef.current = next;
+    // Invalidate before the debounced parser applies a new graph.
+    runtimeRequest.current += 1;
     setText(next);
     if (pending.current) window.clearTimeout(pending.current);
     const token = epoch.current;
@@ -1590,6 +1715,12 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     const next = drive(sessionRef.current, graphRef.current, specs, breaksRef.current, mode);
     sessionRef.current = next;
     setSession(next);
+    setFollow(false);
+    setTraceDeviceId("");
+    setTraceSource("editor-preview");
+    logRevision.current += 1;
+    logDeviceId.current = "";
+    logCursor.current = emptyLogCursor();
     setTraceLog(traceText(next.events));
     setTraceAt(Date.now());
     setTraceNow(Date.now());
@@ -2230,10 +2361,13 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
               {t.flow.stopOnDevice}
             </Button>
           ) : (
-            <Button variant="toolbar" type="button" onClick={() => void runOnDevice()} disabled={deploying} aria-busy={deploying ? true : undefined}>
+            <Button variant="toolbar" type="button" onClick={() => void checkOrRun(true)} disabled={deploying || checkingRuntime} aria-busy={deploying || checkingRuntime ? true : undefined}>
               {t.flow.runOnDevice}
             </Button>
           )}
+          <Button variant="toolbar" type="button" onClick={() => { setDock("runtime"); void checkOrRun(false); }} disabled={deploying || checkingRuntime}>
+            {t.flowPreflight.check}
+          </Button>
           {session ? (
             <p className={"flow-debug" + (session.status === "paused" ? " is-paused" : session.status === "error" ? " is-error" : "")} role="status" aria-label={t.flow.debugState}>
               {session.status === "done"
@@ -2470,6 +2604,7 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
             ["breaks", t.flow.breakpoints],
             ["trace", t.flow.trace],
             ["problems", t.flow.problems],
+            ["runtime", t.flowPreflight.title],
           ] as const).map(([id, label]) => (
             <Button key={id} type="button" role="tab" aria-selected={dock === id} onClick={() => setDock(id)}>
               {label}
@@ -2479,6 +2614,9 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
           ))}
         </div>
         <div className="flow-dock-pane" role="tabpanel">
+          {dock === "runtime" ? <FlowPreflightPanel result={runtimeResult} busy={checkingRuntime || deploying} pending={Boolean(pendingRuntime)}
+            onCheck={() => void checkOrRun(false)} onContinue={() => void checkOrRun(true, pendingRuntime ?? undefined)}
+            onCancel={() => { setPendingRuntime(null); setNote(t.flowPreflight.cancelRun); }} onLocate={(id) => locate(id)} /> : null}
           {dock === "text" ? <CodeEditor path="daily_signin.xflow" value={text} label={t.flow.dsl} onChange={onText} onKeyDown={() => undefined} /> : null}
           {dock === "python" && mapped ? (
             <ol className="flow-map" aria-label={t.flow.python}>
@@ -2515,11 +2653,27 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
               <Button type="button" onClick={recordRun}>
                 {t.flow.record}
               </Button>
+              <Button type="button" onClick={() => void exportReport()} disabled={!services?.inShell || exportingReport || !traceLog.trim() && !userLog.length} aria-busy={exportingReport ? true : undefined}>
+                {exportingReport ? t.flow.reportExporting : t.flow.exportReport}
+              </Button>
+              <label>
+                <input type="checkbox" checked={includeDeviceEvidence} disabled={!services?.inShell || !traceDeviceId || exportingReport}
+                  onChange={(event) => setIncludeDeviceEvidence(event.target.checked)} />
+                {t.flow.reportEvidence}
+              </label>
+              <p>{t.flow.reportScope}</p>
               <Textarea
                 aria-label={t.flow.traceLog}
                 className="font-mono"
                 value={traceLog}
                 onChange={(event) => {
+                  setFollow(false);
+                  setTraceDeviceId("");
+                  setTraceSource("pasted-trace");
+                  setUserLog([]);
+                  logRevision.current += 1;
+                  logDeviceId.current = "";
+                  logCursor.current = emptyLogCursor();
                   setTraceLog(event.target.value);
                   setTraceAt(Date.now());
                   setTraceNow(Date.now());

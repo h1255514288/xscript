@@ -2,6 +2,7 @@
 (() => {
   const el = id => document.getElementById(id);
   const model = new EditorModel((...args) => XS.api(...args));
+  let drafts = null;
   let current = null, files = [], dirs = [], selected = null, pending = false, generation = 0, logCursor = 0, polling = false, closed = false;
   let hoverFiles = null, hoverIndex = null;   // cached project sources + symbol index (hover, basic checks)
   // Expanded folders per project survive refreshes, create/delete and project switches.
@@ -76,6 +77,7 @@
       el("tabs").append(wrap);
     }
     renderTree();
+    drafts?.refreshCurrent();
   }
   // Explorer icons: small inline SVGs (no emoji, no extra assets), VS Code-like shapes and colours.
   const SVG = (cls, body, box = "0 0 16 16") => '<svg class="' + cls + '" viewBox="' + box + '" aria-hidden="true" focusable="false">' + body + "</svg>";
@@ -858,6 +860,10 @@
     e.source.postMessage({type: "xscript:node-inserted", id: d.id, ok}, e.origin);
   });
   window.addEventListener("keydown", e => {
+    if (drafts?.isOpen() || document.querySelector(".xs-dialog-backdrop")) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" || e.key === "F6") e.preventDefault();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if (!el("save").disabled) el("save").click(); }
     if (e.key === "F6") { e.preventDefault(); el(e.shiftKey ? "stop" : "run").click(); }
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); search.open(selectionText()); }
@@ -878,10 +884,18 @@
     polling = true;
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 5000);
     try {
-      const [s, logs] = await Promise.all([
-        XS.api("GET", "/status", undefined, {signal:ctl.signal}),
+      const results = await Promise.allSettled([
+        XS.api("GET", "/status", undefined, {signal:ctl.signal}).then(s => {
+          // A failed or slow log request must not hide a changed device identity from local backups.
+          drafts?.observeStatus(s);
+          return s;
+        }),
         XS.api("GET", "/logs?since=" + logCursor, undefined, {signal:ctl.signal}),
       ]);
+      // Keep the shared deadline active until both requests settle, even when one fails early.
+      const failed = results.find(result => result.status === "rejected");
+      if (failed) throw failed.reason;
+      const [s, logs] = results.map(result => result.value);
       el("run-state").textContent = s.running ? "运行中 · " + s.project : "空闲";
       if (Number(logs.next) < logCursor) el("logs").textContent = "";
       appendLogs(logs.entries || []); logCursor = Number(logs.next) || 0;
@@ -901,6 +915,7 @@
   })();
   window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
   document.addEventListener("visibilitychange", () => !document.hidden && poll());
+  drafts = window.EditorDraftsUI.mount({model, getCurrent:() => current, show, isPending:() => pending});
   const query = new URLSearchParams(location.search);
   projects(query.get("project") || "", query.get("file")).catch(e => message(e.message, true));
   poll(); render();

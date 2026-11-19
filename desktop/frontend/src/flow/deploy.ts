@@ -69,22 +69,29 @@ export type DeployOutcome = { ok: true; created: boolean } | { ok: false; reason
  * Write the plan to the device. A new project is created. An existing project is only overwritten when its entry
  * is our stub (or it has none), so a hand-written project that happens to share the flow's name is never touched.
  */
-export async function pushPlan(api: DeployApi, devId: string, plan: { project: string; files: readonly DeployFile[] }): Promise<DeployOutcome> {
+export async function pushPlan(api: DeployApi, devId: string, plan: { project: string; files: readonly DeployFile[] }, checkCurrent: () => void = () => undefined): Promise<DeployOutcome> {
+  checkCurrent();
   const listed = await api.projects(devId);
   const exists = listed.projects.some((item) => item.name === plan.project);
   if (exists) {
+    checkCurrent();
     const tree = await api.files(devId, plan.project);
     if (tree.files.some((item) => item.path === "__init__.py")) {
+      checkCurrent();
       const entry = await api.readFile(devId, plan.project, "__init__.py");
       if (!isEntryStub(entry.content)) return { ok: false, reason: "foreign" };
     }
   } else {
+    checkCurrent();
     await api.createProject(devId, plan.project);
   }
   // On an existing project the entry goes last, so a write that fails half way leaves the earlier stub and build.
   // On a new project it goes first, replacing the device's default entry, so a retry still recognises the project as ours.
   const entry = plan.files.filter((file) => file.path === "__init__.py");
   const rest = plan.files.filter((file) => file.path !== "__init__.py");
-  for (const file of exists ? [...rest, ...entry] : [...entry, ...rest]) await api.writeFile(devId, plan.project, file.path, file.content);
+  for (const file of exists ? [...rest, ...entry] : [...entry, ...rest]) {
+    checkCurrent();
+    await api.writeFile(devId, plan.project, file.path, file.content);
+  }
   return { ok: true, created: !exists };
 }

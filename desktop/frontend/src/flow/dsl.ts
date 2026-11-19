@@ -744,11 +744,11 @@ function wireArg(
   edges.push({ from: named.id + ".result", to: id + "." + key });
 }
 
-function isPure(node: FlowNode): boolean {
+export function isPure(node: FlowNode): boolean {
   return node.type.startsWith("math.") || node.type.startsWith("logic.") || node.type.startsWith("string.") || node.type.startsWith("list.") || node.type.startsWith("dict.") || node.type.startsWith("json.") || node.type.startsWith("time.") || node.type === "data.get";
 }
 
-function shouldInline(g: FlowGraph, node: FlowNode): boolean {
+export function shouldInline(g: FlowGraph, node: FlowNode): boolean {
   if (!isPure(node) || !/^n\d+$/.test(node.id)) return false;
   let uses = 0;
   for (const edge of g.edges) if (edge.from.startsWith(node.id + ".")) uses++;
@@ -1302,6 +1302,11 @@ export function pyIdent(id: string): string {
   return PY_RESERVED.has(id) ? id + "_" : id;
 }
 
+/** Shared with identifier diagnostics so generated code-function names cannot drift. */
+export function codeFunctionName(id: string): string {
+  return pyIdent("_code_" + id);
+}
+
 /** Python expression for the value on an output pin: a local, an inlined pure call, a def parameter or a tuple slot. */
 function refExpr(g: FlowGraph, ref: { node: string; pin: string }, specs?: Map<string, NodeSpec>, subst?: Map<string, string>): string {
   const key = ref.node + "." + ref.pin;
@@ -1722,7 +1727,7 @@ function compileBlock(
     if (node.type === "code.python" && !node.meta?.origin) {
       const pins = codePins(node);
       const nodeId = id;
-      const fn = pyIdent("_code_" + nodeId);
+      const fn = codeFunctionName(nodeId);
       const args = pins.inputs.map((pin) => {
         const lit = node.inputs?.[pin.name];
         if (lit !== undefined) return pyRepr(lit);
@@ -1732,12 +1737,14 @@ function compileBlock(
       });
       emit("def " + fn + "(" + pins.inputs.map((pin) => pyIdent(pin.name)).join(", ") + "):", nodeId, indent);
       const body = String(node.config?.source ?? "") === "" ? ["pass"] : String(node.config?.source ?? "").split("\n");
-      for (const line of body) emit(line, null, indent + 1);
+      for (const line of body) emit(line, nodeId, indent + 1);
       if (!body.some((line) => /^\s*return\b/.test(line)) && pins.outputs.length) {
-        emit("return " + pins.outputs.map((pin) => pyIdent(pin.name)).join(", "), null, indent + 1);
+        emit("return " + pins.outputs.map((pin) => pyIdent(pin.name)).join(", "), nodeId, indent + 1);
       }
       const call = fn + "(" + args.join(", ") + ")";
-      emit(pins.outputs.length ? pyIdent(nodeId) + " = " + call : call, null, indent);
+      if (trace) emit("__xf_trace(\"enter\", " + JSON.stringify(nodeId) + ")", null, indent);
+      emit(pins.outputs.length ? pyIdent(nodeId) + " = " + call : call, nodeId, indent);
+      if (trace) emit("__xf_trace(\"span\", " + JSON.stringify(nodeId) + ", " + (pins.outputs.length ? pyIdent(nodeId) : '\"\"') + ")", null, indent);
       const nxt = outEdge(g, id, "then");
       if (nxt?.pin === "break" || nxt?.pin === "continue" || nxt?.pin === "fail") {
         emit(nxt.pin === "fail" ? "continue" : nxt.pin, id + "(" + nxt.pin + ")", indent);
@@ -1747,11 +1754,13 @@ function compileBlock(
       continue;
     }
     if (node.type === "code.python") {
-      const fn = pyIdent("_code_" + id);
+      const fn = codeFunctionName(id);
       const source = String(node.config?.source ?? "");
       emit("def " + fn + "():", id, indent);
-      for (const line of source === "" ? ["pass"] : source.split("\n")) emit(line, null, indent + 1);
-      emit(fn + "()", null, indent);
+      for (const line of source === "" ? ["pass"] : source.split("\n")) emit(line, id, indent + 1);
+      if (trace) emit("__xf_trace(\"enter\", " + JSON.stringify(id) + ")", null, indent);
+      emit(fn + "()", id, indent);
+      if (trace) emit("__xf_trace(\"span\", " + JSON.stringify(id) + ", \"\")", null, indent);
       const nxt = outEdge(g, id, "then");
       if (nxt?.pin === "break" || nxt?.pin === "continue" || nxt?.pin === "fail") {
         emit(nxt.pin === "fail" ? "continue" : nxt.pin, id + "(" + nxt.pin + ")", indent);

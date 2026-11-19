@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { pythonCommand } from "./python";
 import { FRAGILE_NOTE, flattenTree, hitTest, nodeXPath, pyStr, rectPercent, selectorChain, selectorCode, xpathStr, type UiNode } from "../src/ui-tree";
 
 const child: UiNode = {
@@ -9,6 +11,14 @@ const child: UiNode = {
   clickable: true,
   children: [],
 };
+
+it("keeps copied node code valid for control characters, emoji and the captured full-tree mode", () => {
+  const value = "\x00\t\b\x1f\x7f\n\r'\\中文😀\ud800";
+  const result = execFileSync(pythonCommand, ["-c", "import ast,json,sys; print(json.dumps(ast.literal_eval(sys.stdin.read()),ensure_ascii=True))"], { input: pyStr(value), encoding: "utf8" });
+  expect(JSON.parse(result)).toBe(value);
+  expect(selectorCode(child, [child], 1)).toContain("node.Selector(1)");
+  expect(selectorCode(child, [child])).toContain("node.Selector()");
+});
 const parent: UiNode = {
   path: "0/0",
   id: "com.example:id/panel",
@@ -71,6 +81,8 @@ describe("ui tree", () => {
   it("maps a rect onto the frame as percentages and flattens with a cap", () => {
     expect(rectPercent(child.rect!, { w: 400, h: 800 })).toEqual({ left: "25%", top: "25%", width: "20%", height: "5%" });
     expect(rectPercent(child.rect!, { w: 0, h: 0 })).toBeNull();
+    expect(rectPercent({ l: 0, t: 1400, r: 100, b: 1280 }, { w: 720, h: 1280 })).toBeNull();
+    expect(rectPercent({ l: 10, t: 20, r: 10, b: 20 }, { w: 720, h: 1280 })).toBeNull();
     const flat = flattenTree([parent], 1);
     expect(flat.some((row) => row.truncated)).toBe(true);
   });

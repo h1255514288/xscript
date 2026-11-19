@@ -4,11 +4,10 @@ import com.xscript.app.R
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings as AndroidSettings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.EditText
@@ -18,6 +17,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.xscript.app.capture.CaptureEngine
 import com.xscript.app.http.DeviceHttpService
 import com.xscript.app.permission.PermissionStatus
+import com.xscript.app.permission.SettingsNavigator
+import com.xscript.app.permission.SettingsRoutes.Target
+import com.xscript.app.permission.StorageAccess
+import com.xscript.app.permission.StoragePolicy
 import com.xscript.app.project.PermissionGuide
 import com.xscript.app.project.PermissionNeeds
 import com.xscript.app.project.ProjectStore
@@ -51,6 +54,7 @@ class ProjectActivity : AppCompatActivity() {
     /** 「一键开启全部」 in progress: the next step is offered when the user comes back from system settings. */
     private var guide: PermissionGuide? = null
     private var guideDialog: androidx.appcompat.app.AlertDialog? = null
+    private var storageRequestPending = false
     private var runAsked = false
     private val isOk = { k: PermissionNeeds.Kind -> PermissionStatus.ok(this, k) }
 
@@ -61,9 +65,16 @@ class ProjectActivity : AppCompatActivity() {
             handler.postDelayed({ renderPermissions() }, 500)
         }
     }
+    private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        storageRequestPending = false
+        renderPermissions()
+        if (!StorageAccess.granted(this)) UiKit.toast(this, "尚未获得文件读写权限，可在「权限检查」中再次开启", long = true)
+        scheduleGuide()
+    }
     private lateinit var files: LinearLayout
     private lateinit var runBtn: android.widget.TextView
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val guideContinuation = Runnable { continueGuide() }
     private val tick = object : Runnable {
         override fun run() {
             updateRun()
@@ -75,6 +86,7 @@ class ProjectActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // killed while the user was in system settings during 一键开启全部: carry on where it was
         guide = PermissionGuide.restore(savedInstanceState?.getString(STATE_GUIDE))
+        storageRequestPending = savedInstanceState?.getBoolean(STATE_STORAGE_PENDING) ?: false
         name = intent.getStringExtra(EXTRA_NAME) ?: return finish()
         store = ProjectStore(this)
         val col = UiKit.screen(this, name, "小程序")
@@ -107,7 +119,7 @@ class ProjectActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // back from a settings screen during the guide: give the service a moment to bind, then offer the next step
-        if (guide != null && guideDialog?.isShowing != true) handler.postDelayed({ continueGuide() }, 600)
+        scheduleGuide()
         scanNeeds()
         renderOptions()
         renderHistory()
@@ -117,15 +129,18 @@ class ProjectActivity : AppCompatActivity() {
 
     override fun onPause() {
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(guideContinuation)
         super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         guide?.let { outState.putString(STATE_GUIDE, it.save()) }
+        outState.putBoolean(STATE_STORAGE_PENDING, storageRequestPending)
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(guideContinuation)
         guideDialog?.dismiss()
         super.onDestroy()
     }
@@ -224,9 +239,16 @@ class ProjectActivity : AppCompatActivity() {
     }
 
     /** Offers the next missing permission, or says how it went. */
+    private fun scheduleGuide() {
+        handler.removeCallbacks(guideContinuation)
+        if (guide != null && !storageRequestPending && !isFinishing && !isDestroyed) {
+            handler.postDelayed(guideContinuation, 600)
+        }
+    }
+
     private fun continueGuide() {
         val g = guide ?: return
-        if (isFinishing || guideDialog?.isShowing == true) return
+        if (isFinishing || isDestroyed || storageRequestPending || guideDialog?.isShowing == true) return
         renderPermissions()
         val kind = g.next(isOk)
         if (kind == null) {
@@ -239,7 +261,8 @@ class ProjectActivity : AppCompatActivity() {
             PermissionNeeds.Kind.CAPTURE -> "系统会弹出录屏确认，选「立即开始」（Android 14 起选「整个屏幕」）。"
             PermissionNeeds.Kind.OVERLAY -> "在列表里找到 XScript，打开「允许显示在其他应用的上层」，然后返回。"
             PermissionNeeds.Kind.NOTIFICATIONS -> "在通知使用权里打开 XScript，然后返回。"
-            PermissionNeeds.Kind.STORAGE -> "打开「允许访问所有文件」，然后返回。"
+            PermissionNeeds.Kind.STORAGE -> if (Build.VERSION.SDK_INT >= 30) "打开「允许访问所有文件」，然后返回。"
+                else "在系统弹窗中允许文件读写；如果此前已拒绝再次询问，请在应用权限中开启存储权限，然后返回。"
         }
         guideDialog = MaterialAlertDialogBuilder(this)
             .setTitle("第 ${g.stepNumber()}/${g.total} 步：${kind.label}")
@@ -275,15 +298,43 @@ class ProjectActivity : AppCompatActivity() {
 
     private fun fix(kind: PermissionNeeds.Kind) {
         if (kind == PermissionNeeds.Kind.CAPTURE) {
-            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-            capturePermission.launch(mgr.createScreenCaptureIntent())
+            capturePermission.launch(CaptureEngine.permissionIntent(this))
             return
         }
-        val intent = PermissionStatus.settingsIntent(this, kind) ?: return
-        try {
-            startActivity(intent)
-        } catch (_: Exception) {
-            UiKit.toast(this, "打不开系统设置，请手动开启「${kind.label}」")
+        if (kind == PermissionNeeds.Kind.STORAGE) {
+            requestStorage()
+            return
+        }
+        val target = PermissionStatus.settingsTarget(kind) ?: return
+        if (!SettingsNavigator.open(this, target)) {
+            // No activity was opened, so onResume will not advance the permission guide for us.
+            scheduleGuide()
+        }
+    }
+
+    private fun requestStorage() {
+        when (StorageAccess.nextRequest(this)) {
+            StoragePolicy.Request.NONE -> { renderPermissions(); scheduleGuide() }
+            StoragePolicy.Request.ALL_FILES -> if (!SettingsNavigator.open(this, Target.ALL_FILES)) scheduleGuide()
+            StoragePolicy.Request.APP_DETAILS -> {
+                UiKit.toast(this, "请在应用权限中允许文件读写，然后返回", long = true)
+                if (!SettingsNavigator.open(this, Target.APP_DETAILS)) scheduleGuide()
+            }
+            StoragePolicy.Request.RUNTIME -> {
+                storageRequestPending = true
+                try {
+                    StorageAccess.markRequested(this)
+                    storagePermission.launch(StorageAccess.permissions())
+                } catch (_: ActivityNotFoundException) {
+                    storageRequestPending = false
+                    UiKit.toast(this, "无法显示权限申请，请在系统设置中允许文件读写", long = true)
+                    scheduleGuide()
+                } catch (_: SecurityException) {
+                    storageRequestPending = false
+                    UiKit.toast(this, "系统拒绝了权限申请，请在系统设置中检查文件读写权限", long = true)
+                    scheduleGuide()
+                }
+            }
         }
     }
 
@@ -321,10 +372,7 @@ class ProjectActivity : AppCompatActivity() {
         }
         if (list.isNotEmpty() && !Scheduler.canExact(this) && Build.VERSION.SDK_INT >= 31) {
             UiKit.row(sched, R.drawable.ic_sym_alarm, "精确闹钟未授权", "可能延迟几分钟") {
-                try {
-                    startActivity(Intent(AndroidSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-                } catch (_: Exception) {
-                }
+                SettingsNavigator.open(this, Target.EXACT_ALARM)
             }
         }
     }
@@ -547,6 +595,7 @@ class ProjectActivity : AppCompatActivity() {
             return PermissionNeeds.scan(sources)
         }
         private const val STATE_GUIDE = "permission_guide"
+        private const val STATE_STORAGE_PENDING = "storage_permission_pending"
         val EDITABLE = setOf("py", "txt", "md", "json", "yaml", "yml", "html", "js", "css", "as", "ini", "cfg", "toml", "csv")
         private val NEXT_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
         private const val HISTORY_ROWS = 5

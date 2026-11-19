@@ -1,0 +1,60 @@
+.pack-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 18px 0 12px;
+  margin: 0;
+  list-style: none;
+  border-bottom: 1px solid var(--xs-border);
+}
+
+.pack-steps li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  color: var(--xs-text-2);
+  font-size: 12px;
+}
+
+.pack-steps li > span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--xs-surface-2);
+}
+
+.pack-steps .current {
+  color: var(--xs-primary);
+  font-weight: 650;
+}
+
+.pack-steps .current > span,
+.pack-steps .done > span {
+  background: var(--xs-primary-soft);
+  color: var(--xs-primary);
+}
+
+.pack-review {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+  gap: 10px 14px;
+  margin: 18px 0;
+  font-size: 13px;
+}
+
+.pack-review-row { display: contents; }
+.pack-review dt { color: var(--xs-text-2); }
+.pack-review dd { margin: 0; overflow-wrap: anywhere; }
+.pack-step-actions { display: flex; gap: 10px; width: 100%; }
+.pack-step-actions > button:last-child { flex: 1; }
+.pack-form [hidden] { display: none !important; }
+
+@media (max-width: 575px) {
+  .pack-steps { gap: 6px; }
+  .pack-steps li { flex-direction: column; align-items: flex-start; font-size: 11px; }
+  .pack-form .app-info > div { width: 100%; }
+  .pack-form .app-info > div > .ant-row:first-child .ant-form-item { margin-bottom: 14px; }
+}

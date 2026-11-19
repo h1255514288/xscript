@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { pythonCommand } from "./python";
 import { describe, expect, it } from "vitest";
 import { parse } from "../src/flow/dsl";
 import { SAMPLE_FLOW } from "../src/flow/sample";
@@ -19,7 +20,7 @@ function pyValue(code: string): string {
     "value = ns.get('_result')",
     "print('None' if value is None else 'True' if value is True else 'False' if value is False else str(value))",
   ].join("\n");
-  return execFileSync("python3", ["-c", runner], { input: code, timeout: STEP_TIMEOUT_MS }).toString().trim();
+  return execFileSync(pythonCommand, ["-c", runner], { input: code, timeout: STEP_TIMEOUT_MS }).toString().trim();
 }
 
 describe("single node step run", () => {

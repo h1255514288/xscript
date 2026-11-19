@@ -76,7 +76,8 @@ describe("current device (H4)", () => {
     });
     const sw = (await screen.findByRole("combobox", { name: "当前设备" })) as HTMLSelectElement;
     await waitFor(() => expect(sw.options.length).toBe(2));
-    expect(sw.value).toBe("adb:emulator-5554"); // nothing remembered: the first online one
+    // Selection follows the list in a provider effect; wait for that effect as well as the options.
+    await waitFor(() => expect(sw.value).toBe("adb:emulator-5554")); // nothing remembered: the first online one
     fireEvent.change(sw, { target: { value: "lan:10.0.0.8:9860" } });
     await waitFor(() => expect(sw.value).toBe("lan:10.0.0.8:9860"));
     expect(localStorage.getItem(DEVICE_KEY)).toBe("lan:10.0.0.8:9860");

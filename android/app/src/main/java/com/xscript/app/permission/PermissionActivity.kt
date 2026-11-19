@@ -1,18 +1,27 @@
 package com.xscript.app.permission
 
-import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 
 /** Not exported: only this app can launch a permission request. Android presents the grant UI. */
-class PermissionActivity : Activity() {
+class PermissionActivity : ComponentActivity() {
     private var completed = false
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { complete(PermissionKeys.TIMEOUT) }
     private var deadline = 0L
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (!completed) {
+            val granted = result.isNotEmpty() && PermissionApi.has(intent.getStringExtra("key").orEmpty())
+            complete(if (granted) PermissionKeys.GRANTED else PermissionKeys.DENIED)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,16 +37,21 @@ class PermissionActivity : Activity() {
         handler.postDelayed(timeout, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
         if (savedInstanceState == null) {
             if (PermissionApi.has(key)) complete(PermissionKeys.GRANTED)
-            else requestPermissions(PermissionKeys.runtimeBatch(key), 1)
+            else if (key == "manage_storage" && Build.VERSION.SDK_INT < 30 &&
+                StorageAccess.nextRequest(this) == StoragePolicy.Request.APP_DETAILS) {
+                val opened = SettingsNavigator.open(this, SettingsRoutes.Target.APP_DETAILS)
+                complete(if (opened) PermissionKeys.DENIED else PermissionKeys.UNSUPPORTED)
+            } else {
+                try {
+                    if (key == "manage_storage" && Build.VERSION.SDK_INT < 30) StorageAccess.markRequested(this)
+                    permissions.launch(PermissionKeys.runtimeBatch(key, Build.VERSION.SDK_INT))
+                } catch (_: ActivityNotFoundException) {
+                    complete(PermissionKeys.UNSUPPORTED)
+                } catch (_: SecurityException) {
+                    complete(PermissionKeys.DENIED)
+                }
+            }
         }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != 1) return
-        val key = intent.getStringExtra("key").orEmpty()
-        val granted = grantResults.isNotEmpty() && PermissionApi.has(key)
-        complete(if (granted) PermissionKeys.GRANTED else PermissionKeys.DENIED)
     }
 
     private fun complete(code: Int) {

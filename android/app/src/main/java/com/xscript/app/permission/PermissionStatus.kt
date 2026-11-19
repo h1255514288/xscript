@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings as AndroidSettings
 import com.xscript.app.R
 import com.xscript.app.a11y.AccessibilityEngine
@@ -23,7 +22,7 @@ object PermissionStatus {
         Kind.CAPTURE -> CaptureEngine.available()
         Kind.OVERLAY -> FloatControl.canShow(ctx)
         Kind.NOTIFICATIONS -> androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
-        Kind.STORAGE -> Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+        Kind.STORAGE -> StorageAccess.granted(ctx)
     }
 
     /** Status text for the row: what is in place, or what to do. */
@@ -56,5 +55,13 @@ object PermissionStatus {
         Kind.STORAGE -> if (Build.VERSION.SDK_INT >= 30) {
             Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + ctx.packageName))
         } else null
+    }
+
+    fun settingsTarget(kind: Kind): SettingsRoutes.Target? = when (kind) {
+        Kind.ACCESSIBILITY -> SettingsRoutes.Target.ACCESSIBILITY
+        Kind.OVERLAY -> SettingsRoutes.Target.OVERLAY
+        Kind.NOTIFICATIONS -> SettingsRoutes.Target.NOTIFICATION_LISTENER
+        Kind.STORAGE -> SettingsRoutes.Target.ALL_FILES
+        Kind.CAPTURE -> null
     }
 }

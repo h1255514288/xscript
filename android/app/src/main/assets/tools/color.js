@@ -35,7 +35,7 @@ const host = {
     return t ? t.rect : null;
   },
   get codeStyle() {
-    return localStorage.getItem(LS.style) === "xscript" ? "xscript" : "ascript";
+    return this._codeStyle || (localStorage.getItem(LS.style) === "xscript" ? "xscript" : "ascript");
   },
   ORI,
   MARK,
@@ -44,10 +44,26 @@ const host = {
 const view = new ImageView($("view"), { onDraw: drawOverlay, onPointer, onContext, onView: updateZoom });
 const hud = new PixelHud();
 let tabSeq = 0;
+// Imported images never enter device storage until an explicit test/save operation.
+const assetImageTabs = new Map();
+const localAssetPlugins = new Set();
+let assetBusy = false;
+let tabsReady = Promise.resolve();
+// A completed deletion can race an upload response whose ID has already been removed on the device.
+let snapshotCacheRevision = 0;
 
 // ---------------------------------------------------------------- helpers
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function savePreference(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* Full preference storage must not break an open workspace. */ }
+}
+
+function setCodeStyle(value) {
+  host._codeStyle = value === "xscript" ? "xscript" : "ascript";
+  savePreference(LS.style, host._codeStyle);
+}
 
 function snapDate(id) {
   const ms = Number(String(id).split("_")[0]);
@@ -127,11 +143,17 @@ const SESSION = "xs-color-session";
 
 function saveSession() {
   saveView();
-  const tabs = host.tabs.map((t) => ({ id: t.snap.id, name: t.name, rect: t.rect, vs: t.vs }));
+  const tabs = host.tabs.filter((t) => !t.local).map((t) => ({ id: t.snap.id, name: t.name, rect: t.rect, vs: t.vs }));
   const plugins = {};
-  PLUGINS.forEach((p) => typeof p.saveState === "function" && (plugins[p.id] = p.saveState()));
+  PLUGINS.forEach((p) => {
+    if (typeof p.saveState !== "function" || localAssetPlugins.has(p.id)) return;
+    const state = p.saveState();
+    // A browser refresh cannot restore transient local image IDs. Reopen their named asset instead.
+    if (state.tpls?.some((t) => String(t.snapId).startsWith("local-"))) return;
+    plugins[p.id] = state;
+  });
   try {
-    sessionStorage.setItem(SESSION, JSON.stringify({ tabs, active: host.tab ? host.tab.snap.id : null, plugins }));
+    sessionStorage.setItem(SESSION, JSON.stringify({ tabs, active: host.tab && !host.tab.local ? host.tab.snap.id : null, plugins }));
   } catch (e) {
     /* quota: fall back to the tab list in localStorage */
   }
@@ -145,7 +167,7 @@ function loadSession() {
   }
 }
 
-function activateTab(i) {
+function activateTab(i, { preserveRegion = false } = {}) {
   if (i !== host.active) saveView();
   host.active = i;
   host.drag = null;
@@ -169,7 +191,7 @@ function activateTab(i) {
   updateChrome();
   saveTabs();
   pluginCall("onTab", t);
-  pluginCall("onRect", t ? t.rect : null);
+  if (!preserveRegion) pluginCall("onRect", t ? t.rect : null);
 }
 
 function closeTab(i) {
@@ -181,7 +203,7 @@ function closeTab(i) {
   if (wasActive) next = Math.min(i, host.tabs.length - 1);
   else if (i < host.active) next = host.active - 1;
   host.active = -1;
-  activateTab(next);
+  activateTab(next, { preserveRegion: !wasActive });
 }
 
 function closeTabsOf(snapId) {
@@ -229,14 +251,18 @@ function renderTabs() {
     });
     box.appendChild(el);
   });
-  $("btn-close-tabs").hidden = host.tabs.length < 2;
+  const clearTabs = $("btn-close-tabs");
+  clearTabs.hidden = !host.tabs.length && !assetImageTabs.size;
+  const clearLabel = host.tabs.length ? "关闭全部标签" + (assetImageTabs.size ? "并清理本地来源" : "") : "清理已关闭的本地来源";
+  clearTabs.title = clearLabel;
+  clearTabs.setAttribute("aria-label", clearLabel);
   const a = box.children[host.active];
   if (a) a.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function saveTabs() {
-  const data = { tabs: host.tabs.map((t) => ({ id: t.snap.id, name: t.name })), active: host.tab ? host.tab.snap.id : null };
-  localStorage.setItem(LS.tabs, JSON.stringify(data));
+  const data = { tabs: host.tabs.filter((t) => !t.local).map((t) => ({ id: t.snap.id, name: t.name })), active: host.tab && !host.tab.local ? host.tab.snap.id : null };
+  savePreference(LS.tabs, JSON.stringify(data));
 }
 
 /**
@@ -357,6 +383,18 @@ function toggleGallery() {
   else openGallery();
 }
 
+function forgetDeviceSnapshots(id = null) {
+  ++snapshotCacheRevision;
+  // Closed local tabs can still be the source of a template; keep those pixels and invalidate only
+  // their temporary device IDs. Include visible tabs for callers restoring an existing workspace.
+  const localTabs = new Set([...assetImageTabs.values(), ...host.tabs]);
+  for (const tab of localTabs) {
+    if (tab.local && (id === null || tab.deviceSnapId === id)) tab.deviceSnapId = null;
+  }
+  pluginCall("clearResults");
+  host.flash(null);
+}
+
 function renderGallery(list) {
   const grid = $("gallery-grid");
   const count = () => {
@@ -390,6 +428,7 @@ function renderGallery(list) {
     item.querySelector(".del").onclick = async () => {
       try {
         await XS.api("DELETE", "/tools/snapshots/" + encodeURIComponent(s.id));
+        forgetDeviceSnapshots(s.id);
         closeTabsOf(s.id);
         item.remove();
         count();
@@ -403,13 +442,17 @@ function renderGallery(list) {
 }
 
 async function clearGallery() {
-  const ok = await XS.confirm("清空缓存截图", "设备上缓存的截图会全部删除，已打开的标签也会关闭。", { danger: true, okText: "清空" });
+  const ok = await XS.confirm("清空缓存截图", "设备上缓存的截图会全部删除，对应的设备截图标签会关闭。本地资产图片、选区和识别参数保留；下次测试或保存时需重新确认上传。", { danger: true, okText: "清空" });
   if (!ok) return;
   try {
     const out = await XS.api("DELETE", "/tools/snapshots");
-    host.tabs = [];
+    forgetDeviceSnapshots();
+    saveView();
+    const activeTab = host.tab;
+    host.tabs = host.tabs.filter((t) => t.local);
+    const retained = host.tabs.indexOf(activeTab);
     host.active = -1;
-    activateTab(-1);
+    activateTab(retained >= 0 ? retained : host.tabs.length - 1, { preserveRegion: true });
     renderGallery([]);
     XS.toast("已删除 " + (out.deleted || 0) + " 张截图", "ok");
   } catch (e) {
@@ -761,7 +804,7 @@ function updateChrome() {
   $("st-size").textContent = t ? t.snap.width + "×" + t.snap.height : "-";
   $("btn-fit").disabled = !t;
   $("btn-clear-marks").disabled = !t;
-  $("btn-to-label").disabled = !t;
+  $("btn-to-label").disabled = !t || Boolean(t.local);
   updateSel();
   updateHover();
   updateZoom(view);
@@ -786,20 +829,20 @@ function renderPlugList() {
   });
 }
 
-function selectPlugin(id) {
+function selectPlugin(id, preserveRegion = false) {
   const pl = PLUGINS.find((p) => p.id.toLowerCase() === String(id || "").toLowerCase()) || PLUGINS[0];
   if (!pl || host.plugin === pl) return;
   pluginCall("unmount");
   host.plugin = pl;
   host.highlight = null;
-  localStorage.setItem(LS.plug, pl.id);
+  savePreference(LS.plug, pl.id);
   const u = new URL(location.href);
   u.searchParams.set("plug", pl.id);
   history.replaceState(null, "", u);
   const panel = $("plug-panel");
   panel.innerHTML = "";
   pl.mount(panel, host);
-  pluginCall("onRect", host.rect);
+  if (!preserveRegion) pluginCall("onRect", host.rect);
   renderPlugList();
   document.title = pl.name + " · 图色工具 · XScript";
   view.draw();
@@ -810,12 +853,126 @@ function selectPlugin(id) {
 host.vision = async (req, tab = host.tab) => {
   if (!tab) throw new Error("请先截图或打开一张图片");
   try {
-    return await XS.api("POST", "/tools/vision", Object.assign({ snapshot: tab.snap.id }, req));
+    const snapshot = await host.ensureSnapshot(tab);
+    const body = Object.assign({}, req, { snapshot });
+    if (body.template_snapshot) body.template_snapshot = await host.templateSnapshot(body.template_snapshot);
+    return await XS.api("POST", "/tools/vision", body);
   } catch (e) {
-    if (/missing snapshot/.test(e.message)) throw new Error("截图已被设备清理，请重新截图");
+    if (/missing (?:template )?snapshot/.test(e.message)) {
+      const local = /missing template snapshot/.test(e.message)
+        ? host.invalidateSnapshot(req.template_snapshot) : host.invalidateSnapshot(tab.snap.id);
+      throw new Error(local ? "设备临时截图已清理，请再次测试并确认重新上传；本地资产保留" : "截图已被设备清理，请重新截图");
+    }
     if (e.message === "timeout") throw new Error("执行超时，请缩小搜索范围后重试");
     throw e;
   }
+};
+
+host.invalidateSnapshot = (id) => {
+  const tab = assetImageTabs.get(id) || host.tabs.find((t) => t.snap.id === id);
+  if (!tab?.local) return false;
+  tab.deviceSnapId = null;
+  return true;
+};
+
+host.snapshotPixels = async (id) => {
+  const tab = assetImageTabs.get(id) || host.tabs.find((t) => t.snap.id === id);
+  if (tab) return tab.px;
+  if (String(id).startsWith("local-")) throw new Error("本地来源图片已关闭，请从识别资产库重新打开");
+  return XS.loadPixels("/tools/snapshots/" + encodeURIComponent(id) + ".png");
+};
+
+host.ensureSnapshot = async (tab) => {
+  if (!tab.local) return tab.snap.id;
+  if (tab.deviceSnapId) return tab.deviceSnapId;
+  if (tab.uploading) return tab.uploading;
+  tab.uploading = (async () => {
+    const accepted = await XS.confirm("上传资产图片用于设备测试？", "将此图片发送到当前设备的临时截图缓存，用于识别或裁剪保存。不写入工程，模板保存另行操作。", { okText: "上传并继续" });
+    if (!accepted) throw new Error("已取消上传，资产仍保留在本地");
+    const revision = snapshotCacheRevision;
+    const blob = await new Promise((ok, bad) => tab.px.canvas.toBlob((value) => value ? ok(value) : bad(new Error("图片编码失败")), "image/png"));
+    const checkCache = () => {
+      if (revision !== snapshotCacheRevision) throw new Error("设备缓存已变化，请再次测试或保存并确认重新上传；本地资产保留");
+    };
+    checkCache();
+    const snap = await XS.api("POST", "/tools/snapshots", blob);
+    if (!snap || typeof snap.id !== "string" || !snap.id) throw new Error("设备未返回有效截图，请重试");
+    checkCache();
+    tab.deviceSnapId = snap.id;
+    return snap.id;
+  })();
+  try { return await tab.uploading; } finally { tab.uploading = null; }
+};
+host.templateSnapshot = async (id) => {
+  const tab = assetImageTabs.get(id) || host.tabs.find((t) => t.snap.id === id);
+  if (!tab && String(id).startsWith("local-")) throw new Error("本地模板来源已关闭，请从识别资产库重新打开");
+  return tab ? host.ensureSnapshot(tab) : id;
+};
+
+host.buildAsset = async (name) => {
+  const tab = host.tab, plugin = host.plugin;
+  if (!tab || !plugin?.saveState) throw new Error("请先打开图片并选择识别工具");
+  const config = plugin.saveState();
+  const rect = tab.rect ? tab.rect.slice() : null;
+  const codeStyle = host.codeStyle;
+  const ids = [tab.snap.id];
+  if (plugin.id === "FindImages") for (const template of config.tpls) if (!ids.includes(template.snapId)) ids.push(template.snapId);
+  if (ids.length > 8) throw new Error("单资产最多包含8张来源图片，请减少模板来源");
+  const images = [];
+  for (let i = 0; i < ids.length; i++) {
+    const px = await host.snapshotPixels(ids[i]);
+    const png = px.canvas.toDataURL("image/png");
+    images.push({ key: "image-" + i, width: px.width, height: px.height, png });
+  }
+  if (plugin.id === "FindImages") config.tpls = config.tpls.map((item) => ({ image: "image-" + ids.indexOf(item.snapId), rect: item.rect, name: item.name }));
+  if (plugin.id === "Ocr") config.engine = "mlkit";
+  const now = Date.now();
+  return window.XS_VISION_ASSETS.validate({ format: "xscript-vision-asset", version: 1,
+    id: "asset-" + now + "-" + Math.random().toString(36).slice(2), name, createdAt: now, updatedAt: now,
+    plugin: plugin.id, codeStyle, source: { image: "image-0", label: tab.sourceMetadata?.label ?? tab.name,
+      capturedAt: tab.sourceMetadata ? tab.sourceMetadata.capturedAt : snapDate(tab.snap.id)?.getTime() ?? null },
+    selection: rect, config, images });
+};
+
+host.applyAsset = async (value) => {
+  if (assetBusy) throw new Error("正在打开资产，请稍候");
+  assetBusy = true;
+  try {
+    await tabsReady;
+    const asset = window.XS_VISION_ASSETS.validate(value);
+    if (assetImageTabs.size + asset.images.length > 32) throw new Error("最多同时打开32张本地资产图片，请先关闭全部截图标签再重开资产");
+    const plugin = PLUGINS.find((p) => p.id === asset.plugin);
+    if (!plugin) throw new Error("当前版本没有此识别工具");
+    // Finish all image decoding before changing any workspace state.
+    const decoded = new Map();
+    for (const item of asset.images) {
+      const px = await XS.loadPixels(item.png);
+      if (px.width !== item.width || px.height !== item.height) throw new Error("资产图片尺寸与声明不一致");
+      decoded.set(item.key, px);
+    }
+    const key = "local-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+    const tabs = asset.images.map((item) => ({ key: ++tabSeq, snap: { id: key + "-" + item.key, url: item.png, width: item.width, height: item.height },
+      name: item.key === asset.source.image ? asset.name : asset.name + " · " + item.key, px: decoded.get(item.key), rect: null, vs: null, local: true }));
+    const byKey = new Map(asset.images.map((item, index) => [item.key, tabs[index]]));
+    const config = JSON.parse(JSON.stringify(asset.config));
+    if (asset.plugin === "FindImages") config.tpls = config.tpls.map((item) => ({ snapId: byKey.get(item.image).snap.id, rect: item.rect, name: item.name, saved: null }));
+    if (asset.plugin === "Ocr") delete config.engine;
+    const pixels = new Map(tabs.map((tab) => [tab.snap.id, tab.px]));
+    pluginCall("unmount");
+    host.plugin = null;
+    for (const tab of tabs) assetImageTabs.set(tab.snap.id, tab);
+    host.tabs.push(...tabs);
+    const source = byKey.get(asset.source.image);
+    source.rect = asset.selection;
+    source.sourceMetadata = { label: asset.source.label, capturedAt: asset.source.capturedAt };
+    setCodeStyle(asset.codeStyle);
+    activateTab(host.tabs.indexOf(source));
+    // Explicit search regions can differ from the selected template crop.
+    await plugin.loadState(config, { pixels });
+    localAssetPlugins.add(asset.plugin);
+    selectPlugin(asset.plugin, true);
+    saveSession();
+  } finally { assetBusy = false; }
 };
 
 host.cropURL = (r, tab = host.tab) => cropCanvas(tab, r).toDataURL("image/png");
@@ -921,7 +1078,7 @@ host.ui = {
       pre.innerHTML = XS.highlightPy(text);
     };
     container.querySelector(".code-style").onchange = (e) => {
-      localStorage.setItem(LS.style, e.target.value);
+      setCodeStyle(e.target.value);
       update();
     };
     container.querySelector('[data-a="copy"]').onclick = () => XS.copy(text, "已复制代码");
@@ -957,6 +1114,7 @@ $("btn-clear-marks").onclick = () => {
 };
 $("btn-close-tabs").onclick = () => {
   host.tabs = [];
+  assetImageTabs.clear();
   host.active = -1;
   activateTab(-1);
 };
@@ -976,9 +1134,11 @@ stage.addEventListener("dragleave", (e) => {
 stage.addEventListener("drop", (e) => {
   e.preventDefault();
   stage.classList.remove("dragover");
+  if (host.assets?.isOpen() || host.calibration?.isOpen() || document.querySelector(".xs-dialog-backdrop")) return;
   uploadFiles(e.dataTransfer.files);
 });
 document.addEventListener("paste", (e) => {
+  if (host.assets?.isOpen() || host.calibration?.isOpen() || document.querySelector(".xs-dialog-backdrop")) return;
   if (XS.isTyping()) return;
   const files = Array.from((e.clipboardData && e.clipboardData.files) || []);
   if (files.length) {
@@ -988,6 +1148,7 @@ document.addEventListener("paste", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (host.assets?.isOpen() || host.calibration?.isOpen() || document.querySelector(".xs-dialog-backdrop")) return;
   if (e.defaultPrevented || XS.isTyping() || XS._menu || document.querySelector(".xs-dialog-backdrop")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key;
@@ -1037,7 +1198,7 @@ window.addEventListener("keydown", (e) => {
     const max = Math.max(300, window.innerWidth - 44 - 132 - 420);
     w = clamp(w, 280, max);
     app.style.setProperty("--viewer-w", Math.round(w) + "px");
-    localStorage.setItem(LS.width, Math.round(w));
+    savePreference(LS.width, Math.round(w));
   };
   const saved = Number(localStorage.getItem(LS.width));
   if (saved) setW(saved);
@@ -1082,4 +1243,9 @@ renderPlugList();
 selectPlugin(new URLSearchParams(location.search).get("plug") || localStorage.getItem(LS.plug) || (PLUGINS[0] && PLUGINS[0].id));
 updateChrome();
 const handoffName = XS.takeParam("name");
-restoreTabs(session, XS.takeParam("snapshot"), handoffName ? handoffName.slice(0, 40) : null);
+tabsReady = restoreTabs(session, XS.takeParam("snapshot"), handoffName ? handoffName.slice(0, 40) : null);
+host.assets = window.XS_COLOR_ASSETS.mount(host);
+$("btn-assets").onclick = async () => { await tabsReady; host.assets.open(); };
+
+host.calibration = window.XS_COLOR_CALIBRATION_UI.mount(host);
+$("btn-calibration").onclick = async () => { await tabsReady; host.calibration.open(); };

@@ -5,13 +5,11 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.ComponentName
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Typeface
-import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -32,6 +30,10 @@ import com.xscript.app.http.ClientTracker
 import com.xscript.app.http.Pairing
 import com.xscript.app.http.DeviceHttpService
 import com.xscript.app.net.NetworkInfo
+import com.xscript.app.permission.SettingsNavigator
+import com.xscript.app.permission.SettingsRoutes.Target
+import com.xscript.app.permission.StorageAccess
+import com.xscript.app.permission.StoragePolicy
 import com.xscript.app.project.ProjectStore
 import com.xscript.app.root.RootShell
 import com.xscript.app.runtime.RunState
@@ -84,6 +86,10 @@ class MainActivity : AppCompatActivity() {
             DeviceHttpService.deliverProjection(this, result.resultCode, data)
         }
     }
+    private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        refresh()
+        if (!hasStorage()) UiKit.toast(this, "尚未获得文件读写权限，可再次点击「文件访问权限」开启", long = true)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,7 +111,7 @@ class MainActivity : AppCompatActivity() {
         // Shown only while nothing can drive the screen (reinstalling turns the accessibility service off)
         a11yCard = UiKit.card(col, UiKit.Space.S)
         a11yBanner = UiKit.row(a11yCard, R.drawable.ic_sym_accessibility_new, "", "去开启") {
-            startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+            SettingsNavigator.open(this, Target.ACCESSIBILITY)
         }
 
         // Grouped by what the user does: open a project, connect a computer, choose how scripts run, grant access.
@@ -131,12 +137,12 @@ class MainActivity : AppCompatActivity() {
         val perms = UiKit.card(col, UiKit.Space.S)
         rowOverlay = UiKit.row(perms, R.drawable.ic_sym_layers, "悬浮窗权限") { openOverlaySettings() }
         rowA11y = UiKit.row(perms, R.drawable.ic_sym_accessibility_new, "辅助权限管理") {
-            startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+            SettingsNavigator.open(this, Target.ACCESSIBILITY)
         }
         rowRoot = UiKit.row(perms, R.drawable.ic_sym_terminal, "Root 权限") { requestRoot() }
         rowCapture = UiKit.row(perms, R.drawable.ic_sym_screenshot_monitor, "图色权限") { requestCapture() }
         rowNotif = UiKit.row(perms, R.drawable.ic_sym_notifications, "通知使用权") {
-            startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            SettingsNavigator.open(this, Target.NOTIFICATION_LISTENER)
         }
         rowStorage = UiKit.row(perms, R.drawable.ic_sym_folder, "文件访问权限") { requestStorage() }
         rowBattery = UiKit.row(perms, R.drawable.ic_sym_battery_saver, "后台运行") { requestBattery() }
@@ -144,7 +150,7 @@ class MainActivity : AppCompatActivity() {
         UiKit.section(col, "系统")
         val sys = UiKit.card(col, UiKit.Space.S)
         UiKit.row(sys, R.drawable.ic_sym_developer_mode, "开发者选项") {
-            startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            SettingsNavigator.open(this, Target.DEVELOPMENT)
         }
 
         UiKit.note(col, "USB 调试：adb forward tcp:<端口> tcp:<端口>（端口见“开发者地址”，默认 9860，与 AScript 的 9096 互不冲突），然后在电脑上连接 127.0.0.1:<端口>。首次连接需要输入“配对码”。")
@@ -392,7 +398,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openOverlaySettings() {
-        startActivity(FloatControl.permissionIntent(this))
+        SettingsNavigator.open(this, Target.OVERLAY)
     }
 
     private fun requestRoot() {
@@ -417,8 +423,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestCapture() {
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        capturePermission.launch(mgr.createScreenCaptureIntent())
+        capturePermission.launch(CaptureEngine.permissionIntent(this))
     }
 
     private fun editCloud() {
@@ -445,25 +450,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun hasStorage(): Boolean =
-        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+    private fun hasStorage(): Boolean = StorageAccess.granted(this)
 
     private fun requestStorage() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                startActivity(Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
-            } catch (_: Exception) {
-                startActivity(Intent(AndroidSettings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        when (StorageAccess.nextRequest(this)) {
+            StoragePolicy.Request.NONE -> refresh()
+            StoragePolicy.Request.ALL_FILES -> SettingsNavigator.open(this, Target.ALL_FILES)
+            StoragePolicy.Request.APP_DETAILS -> {
+                UiKit.toast(this, "请在应用权限中允许文件读写，然后返回", long = true)
+                SettingsNavigator.open(this, Target.APP_DETAILS)
+            }
+            StoragePolicy.Request.RUNTIME -> try {
+                StorageAccess.markRequested(this)
+                storagePermission.launch(StorageAccess.permissions())
+            } catch (_: ActivityNotFoundException) {
+                UiKit.toast(this, "无法显示权限申请，请在系统设置中允许文件读写", long = true)
+            } catch (_: SecurityException) {
+                UiKit.toast(this, "系统拒绝了权限申请，请在系统设置中检查文件读写权限", long = true)
             }
         }
     }
 
     private fun requestBattery() {
-        startActivity(
-            Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            },
-        )
+        SettingsNavigator.open(this, Target.BATTERY)
     }
 
     private fun isAccessibilityListed(): Boolean {

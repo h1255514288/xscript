@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Avatar, Button, Drawer, Dropdown, Grid, Layout, Menu, Result, Skeleton, Tooltip } from "antd";
@@ -30,6 +30,7 @@ import { useAuth } from "./auth";
 import { ThemeSwitch } from "./components";
 import { ROLE_LABELS } from "./format";
 import LoginPage from "./pages/Login";
+import { NavigationSearch } from "./components/NavigationSearch";
 
 // Pages load on demand so the first screen only downloads what it needs.
 const OverviewPage = lazy(() => import("./pages/Overview"));
@@ -51,7 +52,7 @@ const ResellersPage = lazy(() => import("./pages/Resellers"));
 const ResellerHome = lazy(() => import("./pages/reseller/ResellerHome"));
 const TotpGate = lazy(() => import("./pages/Account").then((m) => ({ default: m.TotpGate })));
 
-const { Sider, Content } = Layout;
+const { Sider } = Layout;
 
 interface NavItem {
   path: string;
@@ -154,7 +155,21 @@ export default function App() {
   const mobile = screens.md === false;
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  const drawerNavigated = useRef(false);
+  const drawerFocusSuppressed = useRef(false);
+  const previousPath = useRef(location.pathname);
   useEffect(() => setDrawer(false), [location.pathname]);
+  useEffect(() => { if (!mobile) setDrawer(false); }, [mobile]);
+  useEffect(() => {
+    if (previousPath.current !== location.pathname) {
+      // Route changes start at the page heading, including navigation with a keyboard.
+      window.scrollTo({ top: 0, behavior: "instant" });
+      main.current?.focus({ preventScroll: true });
+      previousPath.current = location.pathname;
+    }
+  }, [location.pathname]);
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: () => api.get<Settings>("/api/settings"),
@@ -207,33 +222,40 @@ export default function App() {
   const current = nav.find(
     (n) => n.path !== "/" && (location.pathname === n.path || location.pathname.startsWith(n.path + "/")),
   );
-  const selected = current?.path ?? "/";
+  const selected = location.pathname === "/" ? "/" : current?.path ?? "";
   const home = reseller ? "我的概览" : "概览";
-  const crumbLabel = location.pathname === "/account" ? "账号与令牌" : (current?.label ?? home);
+  const crumbLabel = location.pathname === "/account" ? "账号与令牌" : (current?.label ?? (location.pathname === "/" ? home : "页面不存在"));
   const crumbGroup = location.pathname === "/account" ? "个人" : current?.group;
+  const pageName = settings.data?.site_name || "XScript";
 
   const brand = (
     <div className="brand">
       <img src="/favicon.svg" alt="" />
       {!narrow && (
         <div className="brand-name">
-          <strong>{settings.data?.site_name || "XScript"}</strong>
+          <strong title={pageName}>{pageName}</strong>
           <span>{reseller ? "代理后台" : "云控 · 授权 · 打包"}</span>
         </div>
       )}
     </div>
   );
-  const menu = <Menu mode="inline" selectedKeys={[selected]} items={menuItems} onClick={(e) => navigate(e.key)} />;
+  const menu = <nav aria-label="主导航"><Menu mode="inline" selectedKeys={[selected]} items={menuItems}
+    onClick={(e) => { drawerNavigated.current = true; setDrawer(false); navigate(e.key); if (e.key === location.pathname) main.current?.focus(); }} /></nav>;
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
+      <a className="skip-content" href="#main-content" onClick={(event) => { event.preventDefault(); main.current?.focus(); }}>跳转到主内容</a>
       {mobile ? (
         <Drawer
           open={drawer}
           onClose={() => setDrawer(false)}
           placement="left"
           size={260}
-          closable={false}
+          title="导航菜单"
+          aria-label="导航菜单"
+          closable={{ "aria-label": "关闭导航菜单" }}
+          focusable={{ focusTriggerAfterClose: false }}
+          afterOpenChange={(visible) => { if (!visible && !drawerFocusSuppressed.current) (drawerNavigated.current ? main.current : drawerButton.current)?.focus({ preventScroll: true }); }}
           className="nav-drawer"
           styles={{ body: { padding: 0, display: "flex", flexDirection: "column" } }}
         >
@@ -269,7 +291,8 @@ export default function App() {
         <header className="shell-header">
           <div className="crumbs">
             {mobile && (
-              <Button type="text" aria-label="打开菜单" icon={<MenuOutlined />} onClick={() => setDrawer(true)} />
+              <Button ref={drawerButton} type="text" aria-label="打开菜单" aria-expanded={drawer} icon={<MenuOutlined />}
+                onClick={() => { drawerNavigated.current = false; drawerFocusSuppressed.current = false; setDrawer(true); }} />
             )}
             {crumbGroup && !mobile && (
               <>
@@ -280,6 +303,9 @@ export default function App() {
             <b>{crumbLabel}</b>
           </div>
           <div className="header-actions">
+            <NavigationSearch items={[...(reseller ? nav : nav.filter((item) => can(item.role))), { path: "/account", label: "账号与令牌", group: "个人" }]}
+              onOpen={() => { drawerFocusSuppressed.current = true; setDrawer(false); }}
+              onNavigate={(path) => { setDrawer(false); navigate(path); if (path === location.pathname) main.current?.focus(); }} />
             {!mobile && (
               <Tooltip title="API 文档">
                 <Button type="text" aria-label="API 文档" icon={<ApiOutlined />} href="/api/docs" target="_blank" />
@@ -302,14 +328,14 @@ export default function App() {
                   {user.username.slice(0, 1).toUpperCase()}
                 </Avatar>
                 <div className="meta">
-                  <strong>{user.username}</strong>
+                  <strong title={user.username}>{user.username}</strong>
                   <span>{ROLE_LABELS[user.role]}</span>
                 </div>
               </button>
             </Dropdown>
           </div>
         </header>
-        <Content className="shell-content" key={location.pathname}>
+        <main ref={main} id="main-content" tabIndex={-1} className="shell-content" key={location.pathname} aria-label={crumbLabel}>
           <ErrorBoundary key={location.pathname}>
             <Suspense fallback={<PageFallback />}>
               {reseller ? (
@@ -379,7 +405,7 @@ export default function App() {
               )}
             </Suspense>
           </ErrorBoundary>
-        </Content>
+        </main>
       </Layout>
     </Layout>
   );

@@ -81,7 +81,7 @@ describe("flow page", () => {
   });
 
   it("matches the golden sign-in text", () => {
-    expect(readFileSync("../schema/golden/daily_signin.xflow", "utf8")).toBe(SAMPLE_FLOW);
+    expect(readFileSync("../schema/golden/daily_signin.xflow", "utf8").replace(/\r\n/g, "\n")).toBe(SAMPLE_FLOW);
   });
 
   it("folds the first two nodes into code and unfolds them again", () => {

@@ -1,11 +1,44 @@
 # XScript Python API
 
+适用基线：仓库当前源码，设备 App / 运行时 v0.6.0；分类整理日期 2026-11-11。并行工作区的新工具未集成前，不属于当前 APK 已交付能力。
+
 脚本运行在 XScript 应用内（Chaquopy，Python 3.10，内置 numpy、opencv、pillow、requests、pyyaml）。提供两套 API：
 
 - `xscript.android.*`：原生 API，见下文。
 - `ascript.android.*`：AScript 脚本的直接替换层。见 [AScript 兼容](#ascript-兼容)。
 
-按使用场景组织的最小示例与常见错误见 [API 场景示例](API_EXAMPLES.md)。
+第一次写脚本先读 [完整示例与运行方法](API_EXAMPLES.md)，再按下面的分类查接口。本页短片段说明接口用法；完整示例包含全部导入、输入校验、失败处理和清理，源码在 [examples/api](../examples/api/README.md)。
+
+## 分类导航
+
+| 要做什么 | 模块与精确签名 | 使用说明与完整示例 |
+| --- | --- | --- |
+| 检查 / 申请权限 | [permission](../ide/python-stubs/xscript/android/permission.pyi) | [权限与交互](api/INTERACTION.md)；下文 [permission](#permission) |
+| 点击、滑动、按键、输入 | [action](../ide/python-stubs/xscript/android/action.pyi)、[ime](../ide/python-stubs/xscript/android/ime.pyi) | [交互指南](api/INTERACTION.md)；[action](#action)、[ime](#ime) |
+| 控件、关系与 XPath | [node](../ide/python-stubs/xscript/android/node.pyi) | [交互指南](api/INTERACTION.md)、[节点工作台](NODE_WORKBENCH.md)；[node](#node) |
+| 截图、颜色、模板、OCR | [screen](../ide/python-stubs/xscript/android/screen.pyi) | [视觉指南](api/VISION.md)；[screen](#screen) |
+| YOLO 与离线模型 | [yolo](../ide/python-stubs/xscript/android/yolo.pyi)、[models](../ide/python-stubs/xscript/android/models.pyi)、[paddle](../ide/python-stubs/xscript/android/paddle.pyi)、[onnx](../ide/python-stubs/xscript/android/onnx.pyi) | [模型准备、推理与生命周期](api/VISION.md)；[yolo](#yolo目标检测) |
+| 自有视觉服务与智能体 | [ai](../ide/python-stubs/xscript/android/ai.pyi)、[agent](../ide/python-stubs/xscript/android/agent.pyi) | [显式启用 AI 示例](api/VISION.md)；下文 AI 识屏 / 智能体 |
+| 窗口、对话框、画布 | [ui](../ide/python-stubs/xscript/android/ui.pyi) | [交互指南](api/INTERACTION.md)；[ui](#ui) |
+| 按键、通知、节点事件 | [event](../ide/python-stubs/xscript/android/event.pyi) | [有时限的订阅与注销](api/INTERACTION.md)；[event](#event) |
+| 资源、设备、参数、存储、运行配置、定时任务 | [system](../ide/python-stubs/xscript/android/system.pyi) | [工程与设备服务](api/SERVICES.md)；[system](#system)、[定时任务](#运行选项与定时任务) |
+| 云控消息与依赖管理 | [cloud](../ide/python-stubs/xscript/android/cloud.pyi)、[pip](../ide/python-stubs/xscript/android/pip.pyi) | [服务指南](api/SERVICES.md)；[云控协议](CLOUD.md) |
+| 定位、坐标转换、传感器、只读短信 | [location](../ide/python-stubs/xscript/android/location.pyi)、[coords](../ide/python-stubs/xscript/android/coords.pyi)、[sensor](../ide/python-stubs/xscript/android/sensor.pyi)、[sms](../ide/python-stubs/xscript/android/sms.pyi) | [权限、订阅与数据边界](api/SERVICES.md)；[location](#location定位与坐标转换) |
+| 在内存图片上做底层处理 | [image](../ide/python-stubs/xscript/android/image.pyi)、[feature](../ide/python-stubs/xscript/android/feature.pyi) | [视觉指南](api/VISION.md)；一般脚本优先使用 `screen` |
+| 迁移已有 AScript 工程 | `ascript.android.*` | [模块状态](#模块状态)、[明确未实现](#明确未实现)、[兼容实现说明](ASCRIPT_RECONSTRUCTION.md) |
+| 从电脑 / IDE 调用设备 | 设备 HTTP、MCP | [HTTP 分类与完整客户端](api/HTTP.md)、[设备契约](../protocol/openapi.yaml)、[MCP](../ide/mcp-server/README.md) |
+| 接入管理后台 | FastAPI 管理 API、云控 WebSocket | [HTTP 指南](api/HTTP.md)、[后台说明](../backend/README.md)；后台 `/api/docs` 与设备端口分开 |
+
+精确签名链接指向从运行时生成的类型存根，包含函数默认值、类方法和再导出接口；不手工维护第二份签名表。`tree` / `xpath` 是节点查询底层实现，一般通过 `node.Selector` 使用，不作为新的设备通道。代码目录中出现的辅助类也不等于推荐脚本入口。
+
+## 通用约定
+
+- 设备示例放进工程 `__init__.py`，在 XScript 内运行；电脑只能直接运行 HTTP 客户端等明确标记为 PC 的例子。普通 Python 安装无法替代 Android 桥接。
+- 资源路径用 `system.R.root/res/img/ui`，工程模块用相对导入。运行参数由 `system.params()` 读取；控件条件、模板与采色值先在实际界面观察后提供。
+- `Node` 是查询快照；页面变化后重新查找。原生 `find()` 未命中为 `None`，`find_all()` 为 `[]`；兼容层差异见 [AScript 兼容](#ascript-兼容)。
+- `action` / `Node` 动作返回成功，只能证明请求已处理；业务结果仍要重新查询确认。`Selector.click/input/scroll` 先排队，在 `find/find_all/exists` 查询时才执行；只读测试不要挂动作。
+- 各接口的秒 / 毫秒单位以签名说明为准：查询 `timeout/interval` 为秒，手势 `dur` 为毫秒。超时限制轮询等待，无法中断已开始的设备桥接、OCR 或网络调用。
+- 事件、定位、输入法、窗口与截图缓存有生命周期。示例只注销自身订阅，并用 `finally` 释放资源或恢复本例修改的设置。
 
 坐标为当前屏幕方向下的像素。矩形为 `[left, top, right, bottom]`。PC 端自动补全位于 `ide/python-stubs/`。MCP 工具 `get_module_apis` / `search_api` 提供同一份 API 目录（`ide/mcp-server/xscript_mcp/api_catalog.json`，由 `scripts/gen_api_catalog.py` 生成：签名取自 stub，说明、返回类型和类方法写在 `scripts/api_catalog_src.json`；运行时新增或删除公开函数后，要在该文件里登记或列入 `omit`，否则 CI 的 `--check` 失败）。
 
@@ -34,12 +67,26 @@
 
 无障碍截图为黑屏时，截图引擎会自动切换到 root。MuMu 就是这种情况。MuMu 也没有自带 `uiautomator`，所以在 MuMu 上 root 模式没有节点树。
 
+## permission
+
+```python
+from xscript.android import permission
+
+if not permission.has(permission.ACCESSIBILITY_SERVICE):
+    print("请开启 XScript 无障碍服务后重试")
+# 交互式申请：permission.request(permission.READ_SMS, timeout=30)
+```
+
+`has(key)` / `is_granted(key)` 返回布尔值；`request(key, timeout=60)` 返回 `GRANTED=1`、`DENIED=0`、`TIMEOUT=-1` 或 `UNSUPPORTED=-2`。不要用 `bool(request(...))` 判断授权，因为负值也为真。无障碍、悬浮窗等设置权限会打开设置页后返回 `DENIED`，用户返回后应重新检查 `has()`；不会自动替用户授权。`ensure()` 返回布尔值，`list_all()` 查询声明与实际状态。完整交互流程见 [权限示例](api/INTERACTION.md)。
+
+文件读写的 `MANAGE_EXTERNAL_STORAGE`（`manage_storage`）按系统版本处理：Android 8–10 检查并申请旧版文件读取和写入运行时权限；Android 11 及以上检查所有文件访问授权并打开相应设置页。旧版永久拒绝后也可能转到应用设置，返回后需重新检查。`STORAGE` / `storage` 仍仅代表 `READ_EXTERNAL_STORAGE`，不会自动包含写入权限。
+
 ## action
 
 ```python
 from xscript.android import action
 
-action.click(540, 1200)              # 也接受 Point / (x, y) / Node
+action.click(540, 1200)              # 也接受 Point / (x, y) / 含 center_x、center_y 的字典
 action.long_click(540, 1200, dur=800)
 action.swipe(100, 1500, 100, 500, dur=300)
 action.path([(100, 100), (300, 300), (500, 100)], dur=500)
@@ -66,14 +113,14 @@ if n:
 node.Selector().id("com.android.settings:id/search").clickable().find()
 node.Selector().text_contains("网络").find_all()
 node.Selector().regex().text("^Wi.?Fi$").exists()
-node.Selector().text("Network").parent().child(0).find()   # 节点关系
-node.Selector().type("EditText").input("abc")              # 作用于第一个匹配项
+node.Selector().text("Network").parent(1).child(1).find()   # 直接父节点的第一个子节点
+node.Selector().type("EditText").input("abc").find()       # 查询时输入到第一个匹配项
 node.Selector().text("加载中").wait_gone(timeout=10)
 ```
 
-过滤条件：`text`、`text_contains`、`text_matches`、`id`、`desc`、`desc_contains`、`type`、`hint`、`package`、`class_path`、`path`、`depth`、`child_count`、`filter(fn)`。布尔过滤条件：`clickable`、`long_clickable`、`editable`、`enabled`、`visible`、`checkable`、`checked`、`focusable`、`focused`、`scrollable`、`selected`。节点关系：`parent`、`child`、`brother`、`descendant`、`within(node)`。
+过滤条件：`text`、`text_contains`、`text_matches`、`id`、`desc`、`desc_contains`、`type`、`hint`、`package`、`class_path`、`path`、`depth`、`child_count`、`filter(fn)`。布尔过滤条件：`clickable`、`long_clickable`、`editable`、`enabled`、`visible`、`checkable`、`checked`、`focusable`、`focused`、`scrollable`、`selected`。节点关系：`parent`、`child`、`brother`、`descendant`。`within(node)` 限定普通字段查询的子树；当前 XPath 查询不应用此 scope，需要在 XPath 表达式内限定路径或条件。
 
-带 `timeout` 的 `find`/`find_all`/`exists`/`wait_gone` 默认每 0.25 秒重查一次，可用 `interval=` 调整（如 `wait_gone(timeout=10, interval=1)`）；到点前最后一次等待会截短，不会超过 `timeout`。
+带 `timeout` 的 `find`/`find_all`/`exists`/`wait_gone` 默认每 0.25 秒重查一次，可用 `interval=` 调整（如 `wait_gone(timeout=10, interval=1)`）；最后一次等待按剩余时间截短，但正在执行的设备查询可能使总耗时超过 `timeout`。`parent()` 是所有祖先，`parent(1)` 是直接父节点；`child(1)` 是第一个子节点，`child(-1)` 是最后一个；关系序号不是从 0 开始。
 
 `Selector(mode=0)` 在精简树中搜索（与 `GET /ui-tree?mode=0` 相同）。`mode=1` 在完整树中搜索。
 
@@ -82,7 +129,7 @@ node.Selector().text("加载中").wait_gone(timeout=10)
 ```python
 node.Selector(xpath="//TextView[@text='开发者']").find()
 node.Selector(xpath="//*[contains(@text,'网络') and @clickable='true']").find_all()
-node.Selector(xpath="(//Button)[last()]").click()
+node.Selector(xpath="(//Button)[last()]").click().find()
 node.Selector(xpath="//*[@text='WLAN']/following-sibling::Switch[1]").find()
 node.Selector(xpath="//LinearLayout[.//Switch[@checked='true']]").find_all()
 ```
@@ -94,10 +141,25 @@ node.Selector(xpath="//LinearLayout[.//Switch[@checked='true']]").find_all()
 
 `Node` 字段：`path`、`id`、`text`、`desc`、`type`、`rect`、`clickable`、`editable`、`enabled`、`left`/`top`/`right`/`bottom`、`width`/`height`，以及 `center_x`/`center_y`。
 
+## ime
+
+`ime` 面向当前获得焦点的输入框；与 `Node.set_text()` 的节点替换方式不同。`status()` / `is_active()` 检查 XScript 输入法，`switch()` 请求切换，`restore()` 恢复切换前的输入法；无 Root 时需要用户在系统界面启用并选中。
+
+```python
+from xscript.android import ime
+
+if ime.is_active():
+    print("输入法已就绪；确认焦点后可调用 commit / set_text")
+else:
+    print("请启用并选中 XScript 输入法")
+```
+
+`commit(text)` 在光标处插入，`set_text(text)` 替换整个输入框，`delete(before=1, after=0)`、`clear()`、`enter()`、`key(code)` 操作当前焦点；未激活时抛 `ImeNotActive`，返回 `False` 时也不能当作输入成功。带唯一节点校验与恢复的完整流程见 [交互指南](api/INTERACTION.md)。
+
 ## screen
 
 ```python
-from xscript.android import screen
+from xscript.android import action, screen, ui
 
 screen.capture()                     # 设备上的 PNG 路径
 img = screen.capture_cv()            # BGR numpy 数组（可传入 rect）
@@ -148,7 +210,7 @@ screen.ocr_wait("登录", timeout=10)                # 默认每 0.3 秒识别�
 screen.ocr_click("同意")
 ```
 
-颜色模式：第一项为绝对颜色（`#rrggbb`）或 `x,y,#rrggbb`。后续各项为 `dx,dy,#rrggbb`，相对于第一项。可选的 `-rrggbb` 设置每个通道的容差（只在 `color_space="rgb"` 时生效）。
+颜色模式要区分操作：`find_colors` / `find_all_colors` 会先将各项坐标减去第一点，按相对位置搜索，因此可以传工作台导出的同帧绝对点列表；也可将第一项写成裸色 `#rrggbb`（坐标为 0,0），后续才直接是相对锚点的偏移。`compare_colors` 的每一项 `x,y,#rrggbb` 始终是绝对坐标。可选的 `-rrggbb` 设置每通道容差（仅 `color_space="rgb"`）；完整示例见 [视觉指南](api/VISION.md)。
 
 颜色空间：`compare_colors`、`find_colors`、`find_all_colors`、`count_color` 都有 `color_space` 和 `tolerance` 参数，默认 `"rgb"`，行为和以前一样。`find_colors` 原有的 `space` 参数仍是结果之间的最小距离（AScript），颜色空间用 `color_space`。
 
@@ -211,7 +273,7 @@ screen.ocr(engine="auto", confidence=0.6)        # 或按次指定
 
 ```python
 from xscript.android import ai, screen
-ai.config("https://dashscope.aliyuncs.com/compatible-mode/v1", api_key=MY_KEY, model="qwen-vl-max")
+ai.config()  # 从 XSCRIPT_AI_BASE_URL / XSCRIPT_AI_MODEL / XSCRIPT_AI_KEY 读取自有服务配置
 hit = screen.ai_find("红色的关闭按钮")        # {'text', 'rect', 'center_x', 'center_y', 'confidence'} 或 None
 screen.ai_click("同意并继续", timeout=10)
 screen.ai_ask("当前是不是登录页？只回答是或否")   # 返回文本
@@ -226,26 +288,26 @@ screen.ai_find_all("商品卡片", rect=[0, 300, 1080, 1800], limit=10)
 
 ```python
 from xscript.android import ai, agent
-ai.config("https://dashscope.aliyuncs.com/compatible-mode/v1", api_key=MY_KEY, model="qwen-vl-max")
-res = agent.run("打开设置，进入 WLAN 页面", max_steps=15)
+ai.config()  # 需要先配置自有服务；dry_run 仍会发送截图并产生模型请求
+res = agent.run("检查当前测试页面", max_steps=3, timeout=30, dry_run=True)
 print(res.status, res.message)        # done / failed / max_steps / timeout / aborted
 for s in res.steps:                    # 每一步：step、action、reason、ok、error
     print(s)
 
-a = agent.Agent("清空购物车", actions=agent.ACTIONS, timeout=120)   # 放开 input / home / recents
+a = agent.Agent("检查当前测试页面", max_steps=3, timeout=30, dry_run=True)
 # 在悬浮窗按钮或另一个线程里：a.stop() 或 agent.stop_all()
 a.run()
 ```
 
 - **动作白名单：** 默认只允许 `click`、`long_click`、`swipe`、`back`、`wait`；`input`、`home`、`recents` 要在 `actions=` 里显式放开（`agent.ACTIONS` 为全部）。`done` / `fail` 始终可用。只有白名单里的动作会写进提示；模型返回白名单外的动作一律拒绝，不会执行。
 - **安全检查：** 坐标必须是数字且落在截图范围内（按 `ai.config` 的 `coords` 换算，再映射回屏幕；`rect=` 只截取并操作该区域）；`input` 文本限 500 字；`wait` 最长 10 秒。被拒绝的一步会写进下一轮的历史，让模型自己纠正；连续 `max_invalid`（默认 3）次无效回复就以 `failed` 结束。
-- **限制与停止：** `max_steps`（默认 20，最多 200）、`timeout`（默认 300 秒）。每一步正好一次模型请求，所以 `max_steps` 也是费用上限。`stop()` / `stop_all()` 让循环在当前一步之后结束：模型思考时按下停止，它回复的动作不会执行；`wait` 和步间等待会被立即打断。停止脚本同样会结束智能体。
+- **限制与停止：** `max_steps`（默认 20，最多 200）限制步骤 / 模型请求次数，不是金额上限；费用取决于模型计价、图像和文本大小。`timeout`（默认 300 秒）在步骤间检查，不能中断已经开始的 HTTP 请求；单次请求另受 `ai.config(timeout=...)` 控制。`stop()` / `stop_all()` 请求停止后，当前模型回复的动作不会执行；`wait` 和步间等待会被打断。`dry_run=True` 不执行动作，仍发送截图并调用模型。
 - **日志与调试：** 默认每一步打印一行 `[agent] 2/15 {"action": "back"} ok (关闭弹窗)`，`log=False` 关闭；`on_step=` 回调拿到每一步的记录；`dry_run=True` 只问模型不执行动作。401 / 403 等请求错误直接抛 `ai.AiError`，5xx 和 429 计为一次无效回复后重试。
 
 ## yolo（目标检测）
 
 ```python
-from xscript.android import yolo, models, system
+from xscript.android import yolo, models, screen, system
 
 model = yolo.load(system.R.res("best.onnx"))            # 或 models.path("best.onnx")
 for d in model.detect(conf=0.5):                         # 当前屏幕；可传 image=、rect=、classes=
@@ -300,10 +362,11 @@ system.params()                           # 云控 app_run "param"
 ```python
 from xscript.android import location
 
-loc = location.get_last()                      # WGS84
-lon, lat = loc.getLongitude(), loc.getLatitude()
-location.from_wgs84(lon, lat)                  # → GCJ-02（默认，高德 / 腾讯）
-location.from_wgs84(lon, lat, "bd09")          # → BD-09（百度）
+loc = location.get_last()                      # 最近 WGS84 位置或 None；需先有订阅/定位结果
+if loc is not None:
+    lon, lat = loc.getLongitude(), loc.getLatitude()
+    print(location.from_wgs84(lon, lat))        # → GCJ-02（默认，高德 / 腾讯）
+    print(location.from_wgs84(lon, lat, "bd09"))  # → BD-09（百度）
 location.to_wgs84(116.404, 39.915, "bd09")     # 百度坐标 → WGS84
 location.convert(116.404, 39.915, "gcj02", "bd09")
 ```
@@ -320,7 +383,7 @@ location.convert(116.404, 39.915, "gcj02", "bd09")
 from xscript.android import system
 
 system.open("com.android.settings"); system.open("设置")
-system.current_app()                 # {'package': .., 'activity': ..}
+system.current_app()                 # {'packageName': .., 'activity': ..}
 system.wait_for_package("com.tencent.mm", timeout=30)
 system.stop_app("com.example")       # root
 r = system.shell("dumpsys battery")  # ShellResult(code, out, err, ok)
@@ -349,7 +412,9 @@ system.Config.get()                         # {'project', 'auto_run', 'stop_re_r
 
 system.Schedule.daily("08:30", weekdays=[1, 2, 3, 4, 5])   # 1 = 周一
 system.Schedule.every(30, window="08:00-23:00")            # window 可跨越午夜
-system.Schedule.once("2026-10-01 09:00")                   # 或 datetime / 时间戳秒数
+from datetime import datetime, timedelta
+created = system.Schedule.once(datetime.now() + timedelta(minutes=10))  # 返回任务 dict
+sid = created["id"]
 system.Schedule.list()                                     # project="*" 表示所有项目
 system.Schedule.update(sid, enabled=False)
 system.Schedule.remove(sid)
@@ -384,9 +449,9 @@ def tap(e):
     print(e.x, e.y, e.package, e.text)
 
 t = event.wait("toast", timeout=10)      # Event 或 None
-event.on("a11y", lambda e: print(e.event_name, e.package))
-event.off()                              # 移除所有处理函数
-event.loop()                             # 或自行保持脚本存活
+token = event.on("a11y", lambda e: print(e.event_name, e.package))
+event.off(vol); event.off(wx); event.off(tap); event.off(token)  # 注销本例处理函数
+# 长期订阅可用 event.loop()；完整示例使用有时限等待并在 finally 中注销
 ```
 
 | 类型 | 来源 | 字段 |
@@ -426,7 +491,10 @@ c.rect(100, 100, 400, 300, label="hit"); c.cross(540, 960); c.clear()
 ui.show_image("/sdcard/a.png")
 ui.float_show(); ui.float_hide()     # 悬浮窗：本次运行里强制显示 / 隐藏（设置“关闭”或应用在前台时也显示）
 ui.float_show(x=-1, y=-1, dim=0.8)   # 位置与透明度同 AScript FloatWindow.show：-1 右 / 下边缘，0 左 / 上边缘，0–1 屏幕比例，正数像素；始终贴边
-ui.float_add_menu("rec", "/sdcard/rec.png", on_click, remove_system=False)  # 悬浮窗面板里加一个圆形按钮（同 AScript FloatWindow.add_menu），点击在脚本里另开线程调 on_click()（带一个参数时传 menu_id）；同 id 再加就替换，脚本结束清除
+def on_click(menu_id):
+    print("菜单点击：", menu_id)
+
+ui.float_add_menu("rec", "/sdcard/rec.png", on_click, remove_system=False)  # 悬浮窗面板加按钮；回调另开线程执行，同 id 替换，运行结束清除；图标须先准备
 ```
 
 `ui.Window` 的 HTML 可以调用 `window.xscript.call(key, value)`。AScript 页面使用别名 `window.airscript.call`，同样可用。
@@ -435,7 +503,7 @@ ui.float_add_menu("rec", "/sdcard/rec.png", on_click, remove_system=False)  # �
 
 ## AScript 兼容
 
-`ascript.android.*` 对应 ascript-tip 1.3.0，即 MIT 许可的 API 包。AScript 项目无需修改即可运行：通过 **小程序列表 → 导入 → 从 AScript 导入** 导入（`/sdcard/airscript/model`，需要 root），或从 zip 导入（`PUT /projects/<name>/zip`），或通过 MCP 的 `upload_directory` 导入。
+`ascript.android.*` 对应 ascript-tip 1.3.0，即 MIT 许可的 API 包。已覆盖接口的源码工程可保留原导入方式迁移，先核对下列差异和未实现项。通过 **小程序列表 → 导入 → 从 AScript 导入** 导入（`/sdcard/airscript/model`，需要 root），或从 zip 导入（`PUT /projects/<name>/zip`），或通过 MCP 的 `upload_directory` 导入。
 
 已支持：`action`（click / swipe / slide / Touch / Key / Path / gesture / Ime / catch_click）、`node.Selector`（AScript 方法名、`xpath=`、`on_event`）、`node.WebSelector` / `WebNode`（WebWindow 网页控件）、`screen`（capture、bitmap 辅助函数、Colors / FindColors / CompareColors / FindBlock / FindImages / Ocr / CodeScanner / Eraser 以及 GP 任务流水线）、`system`（Device、R、KeyValue、Clipboard、Config、Notification.listen、reboot、shell、open 等）、`event`（KeyEvent / TouchEvent / NotificationEvent）、`ui`（WebWindow、Dialog、Loger、FloatWindow、ImageWindow、Canvas）、`media` 和 `data`。
 
@@ -554,7 +622,7 @@ MCP 服务端为 AI 编程提供同样的检查能力：先调用 `take_snapshot
 
 ## 设备 HTTP 与 eval
 
-完整接口约定见 `protocol/openapi.yaml`。`POST /eval` 在独立的 `:eval` 进程中运行代码，默认超时 8 秒，最长 15 秒。同一时间只运行一个代码片段。超时会杀掉该进程，因此之前片段留下的状态会丢失；片段崩溃不会影响应用。把结果赋值给 `_result`：
+分类、配对、请求与响应处理的完整例子见 [HTTP 指南](api/HTTP.md)，完整接口约定见 [protocol/openapi.yaml](../protocol/openapi.yaml)。`POST /eval` 在独立的 `:eval` 进程中运行代码，默认超时 8 秒，最长 15 秒，JSON 字段为 `timeout_ms`。同一时间只运行一个代码片段。超时会杀掉该进程，因此之前片段留下的状态会丢失；片段崩溃不会影响应用。把结果赋值给 `_result`：
 
 ```python
 _result = __import__("xscript.android.screen", fromlist=["x"]).size()
@@ -578,4 +646,4 @@ eval 用于一次性探测。循环请放在项目的 `__init__.py` 中。
 
 **行为变化（v0.2.1 之后）**：以前重复 `POST /projects/<name>` 返回 200，现在返回 409；以前删除不存在的文件返回 200 + `{"ok": false}`，现在返回 404；以前 `DELETE /file` 会递归删除整个文件夹，现在只删单个文件或空文件夹；以前可以删除 `__init__.py`，现在返回 400。依赖旧行为的外部脚本需要调整。不带 `create` 的 `PUT /files` 仍然覆盖写入，和以前一样。
 
-**安全：** HTTP 服务和云控 WebSocket 中继没有身份验证。任何能访问该端口的人都可以读取项目，并通过 `/eval` 和 `/projects/<name>/run` 运行任意 Python 代码。请只在可信网络中使用，或通过 USB 使用 `adb forward`。
+**配对与权限：** 设备 HTTP 默认启用配对。原生客户端发送 `Authorization: Bearer <配对码>` 或 `X-XScript-Token`；浏览器通过 `/pair` 获得 `xs_pair` Cookie。未配对的 `/status` 只有有限识别字段，其他受保护接口返回 401；设置为开放模式后省略配对码。Host / Origin 校验和 JSON `Content-Type` 要求仍有效。后台云控使用独立的设备密钥、用户 / API 令牌与角色权限，不能拿设备配对码代替。接口可读写工程并执行代码，连接方式与错误处理见 [HTTP 指南](api/HTTP.md)。

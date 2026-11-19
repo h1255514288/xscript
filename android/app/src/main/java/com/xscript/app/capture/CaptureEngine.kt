@@ -9,15 +9,19 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import android.view.Display
 import com.xscript.app.a11y.AccessibilityEngine
 import com.xscript.app.root.RootShell
 import com.xscript.app.runtime.FrameCodec
 import com.xscript.app.settings.Settings
+import com.xscript.app.util.DisplaySize
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -33,14 +37,15 @@ object CaptureEngine {
     const val SOURCE_ACCESSIBILITY = "accessibility"
     const val SOURCE_ROOT = "root"
 
-    @Volatile
-    private var projection: MediaProjection? = null
+    private class Recording(val context: Context, val projection: MediaProjection, val displays: DisplayManager) {
+        var callback: MediaProjection.Callback? = null
+        var listener: DisplayManager.DisplayListener? = null
+        var display: VirtualDisplay? = null
+        var frames: ProjectionFrames<ImageReader>? = null
+    }
 
-    @Volatile
-    private var reader: ImageReader? = null
-
-    @Volatile
-    private var display: VirtualDisplay? = null
+    // Identity and buffers are protected by lock, including callback teardown and frame acquisition.
+    private var recording: Recording? = null
 
     @Volatile
     var granted: Boolean = false
@@ -102,72 +107,145 @@ object CaptureEngine {
 
     private val thread = HandlerThread("xscript-capture").apply { start() }
     private val handler = Handler(thread.looper)
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun recordingSize(context: Context): ProjectionFrames.Size {
+        val size = DisplaySize.real(context)
+        return ProjectionFrames.Size(size.x, size.y, context.resources.displayMetrics.densityDpi)
+    }
+
+    private fun newReader(size: ProjectionFrames.Size): ImageReader =
+        ImageReader.newInstance(size.width, size.height, PixelFormat.RGBA_8888, 2)
+
+    /** Screenshots and input use full-display coordinates, including on Android 14's sharing chooser. */
+    fun permissionIntent(context: Context): Intent {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        return if (android.os.Build.VERSION.SDK_INT >= 34) {
+            mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
+    }
 
     fun start(context: Context, resultCode: Int, data: Intent) {
-        stop()
-        val app = context.applicationContext
-        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val proj = mgr.getMediaProjection(resultCode, data) ?: return
-        val metrics = context.resources.displayMetrics
-        val imgReader = ImageReader.newInstance(
-            metrics.widthPixels,
-            metrics.heightPixels,
-            PixelFormat.RGBA_8888,
-            2,
-        )
-        proj.registerCallback(
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    // A projection this object already let go of (stop() before a new grant) is not a loss.
-                    if (projection !== proj) return
-                    release()
-                    if (grant.onSystemStopped()) CaptureNotice.show(app)
+        synchronized(lock) {
+            stopLocked()
+            val app = context.applicationContext
+            var session: Recording? = null
+            try {
+                val mgr = app.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val proj = mgr.getMediaProjection(resultCode, data) ?: return
+                val current = Recording(app, proj, app.getSystemService(DisplayManager::class.java))
+                session = current
+                recording = current
+                grant.onGranted()
+                val callback = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        synchronized(lock) {
+                            if (recording !== current) return
+                            recordingLost(current, stopProjection = false)
+                        }
+                    }
+
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        if (width <= 0 || height <= 0) return
+                        synchronized(lock) {
+                            if (recording !== current) return
+                            val density = current.frames?.size?.densityDpi ?: return
+                            resizeRecording(current, ProjectionFrames.Size(width, height, density))
+                        }
+                    }
                 }
-            },
-            Handler(Looper.getMainLooper()),
-        )
-        val vd = proj.createVirtualDisplay(
-            "xscript-cap",
-            metrics.widthPixels,
-            metrics.heightPixels,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imgReader.surface,
-            null,
-            handler,
-        )
-        projection = proj
-        reader = imgReader
-        display = vd
-        granted = true
-        grant.onGranted()
-        CaptureNotice.cancel(app)
+                current.callback = callback
+                proj.registerCallback(callback, main)
+                val size = recordingSize(app)
+                val imgReader = newReader(size)
+                current.frames = ProjectionFrames(size, imgReader, ::newReader,
+                    attach = { next, buffer ->
+                        val vd = checkNotNull(current.display)
+                        // Android 14 permits only one createVirtualDisplay per recording grant.
+                        vd.resize(next.width, next.height, next.densityDpi)
+                        vd.surface = buffer.surface
+                    }, discardFrame = ::discardProjectionFrame,
+                )
+                current.display = checkNotNull(proj.createVirtualDisplay(
+                    "xscript-cap", size.width, size.height, size.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imgReader.surface, null, handler,
+                )) { "Recording display could not be created" }
+                if (android.os.Build.VERSION.SDK_INT < 34) {
+                    val listener = object : DisplayManager.DisplayListener {
+                        override fun onDisplayAdded(displayId: Int) {}
+                        override fun onDisplayRemoved(displayId: Int) {}
+                        override fun onDisplayChanged(displayId: Int) {
+                            if (displayId != Display.DEFAULT_DISPLAY) return
+                            synchronized(lock) {
+                                if (recording !== current) return
+                                try {
+                                    resizeRecording(current, recordingSize(app))
+                                } catch (e: Exception) {
+                                    Log.w("XScript", "recording display size unavailable", e)
+                                    recordingLost(current, stopProjection = true)
+                                }
+                            }
+                        }
+                    }
+                    current.listener = listener
+                    current.displays.registerDisplayListener(listener, main)
+                }
+                granted = true
+                CaptureNotice.cancel(app)
+            } catch (e: Exception) {
+                Log.w("XScript", "recording initialization failed", e)
+                session?.let { if (recording === it) recordingLost(it, stopProjection = true) }
+            }
+        }
     }
 
     fun stop() {
-        val old = projection
-        release()
+        synchronized(lock) { stopLocked() }
+    }
+
+    private fun stopLocked() {
+        val old = recording
+        recording = null
+        granted = false
+        if (old != null) releaseRecording(old, stopProjection = true)
         grant.onAppStopped()
+    }
+
+    private fun resizeRecording(session: Recording, size: ProjectionFrames.Size) {
         try {
-            old?.stop()
-        } catch (_: Exception) {
+            session.frames?.resize(size)
+        } catch (e: Exception) {
+            // A failed resize may have changed the virtual display already: never return the old frame.
+            Log.w("XScript", "recording resize failed", e)
+            recordingLost(session, stopProjection = true)
         }
     }
 
-    private fun release() {
-        try {
-            display?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            reader?.close()
-        } catch (_: Exception) {
-        }
-        display = null
-        reader = null
-        projection = null
+    private fun recordingLost(session: Recording, stopProjection: Boolean) {
+        if (recording !== session) return
+        recording = null
         granted = false
-        synchronized(lock) { lastProjectionFrame = null }
+        releaseRecording(session, stopProjection)
+        if (grant.onSystemStopped()) CaptureNotice.show(session.context)
+    }
+
+    private fun releaseRecording(session: Recording, stopProjection: Boolean) {
+        session.listener?.let { try { session.displays.unregisterDisplayListener(it) } catch (_: Exception) {} }
+        session.callback?.let { try { session.projection.unregisterCallback(it) } catch (_: Exception) {} }
+        try { session.display?.release() } catch (_: Exception) {}
+        try { session.frames?.close() } catch (_: Exception) {}
+        session.display = null
+        session.frames = null
+        if (stopProjection) try { session.projection.stop() } catch (_: Exception) {}
+    }
+
+    private fun discardProjectionFrame() {
+        val old = lastProjectionFrame
+        lastProjectionFrame = null
+        packBuffer = null
+        old?.recycle()
     }
 
     fun captureBitmap(): Bitmap? {
@@ -217,7 +295,7 @@ object CaptureEngine {
 
     /** Newest projection frame (owned by this object; never recycle it). Caller holds [lock]. */
     private fun latestProjectionFrameLocked(): Bitmap? {
-        val imgReader = reader ?: return null
+        val imgReader = recording?.frames?.current ?: return null
         val image = try {
             imgReader.acquireLatestImage()
         } catch (_: Exception) {
@@ -267,6 +345,7 @@ object CaptureEngine {
             val rowBytes = w * plane.pixelStride
             var bmp = lastProjectionFrame
             if (bmp == null || bmp.width != w || bmp.height != h || !bmp.isMutable) {
+                bmp?.recycle()
                 bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 lastProjectionFrame = bmp
             }

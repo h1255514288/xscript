@@ -33,6 +33,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.xscript.app.R
 import com.xscript.app.events.EventHub
+import com.xscript.app.permission.SettingsNavigator
+import com.xscript.app.permission.SettingsRoutes.Target
 import com.xscript.app.runtime.RunState
 import com.xscript.app.runtime.ScriptService
 import com.xscript.app.settings.Settings
@@ -41,7 +43,7 @@ import kotlin.math.abs
 
 /**
  * Floating window (悬浮窗), main process. It shows the run state, project name and elapsed time as a
- * small pill that docks to a screen edge; after a few idle seconds it shrinks to a dimmed 48dp ball;
+ * small pill that docks to a screen edge; after a few idle seconds it shrinks to a dimmed 43.2dp ball;
  * tapping opens a panel with 运行/停止, 日志, 打开, 隐藏 and the buttons a script added with
  * `FloatWindow.add_menu`.
  *
@@ -252,10 +254,7 @@ object FloatControl {
             .setTitle("需要悬浮窗权限")
             .setMessage("应用切到后台后，悬浮窗才能显示运行状态。没有这个权限时悬浮窗不会出现，脚本运行不受影响。")
             .setPositiveButton("去开启") { _, _ ->
-                try {
-                    activity.startActivity(permissionIntent(activity))
-                } catch (_: Exception) {
-                }
+                SettingsNavigator.open(activity, Target.OVERLAY)
             }
             .setNegativeButton("以后再说", null)
             .show()
@@ -804,7 +803,7 @@ object FloatControl {
             textSize = UiKit.Type.BADGE
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
             isSingleLine = true
-            val size = dp(ctx, UiKit.MIN_TOUCH_DP)
+            val size = dp(ctx, UiKit.Size.FLOAT_BALL)
             layoutParams = FrameLayout.LayoutParams(size, size)
             background = panelBackground(ctx, UiKit.Radius.FULL)
             isClickable = true

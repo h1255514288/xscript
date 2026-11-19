@@ -18,6 +18,13 @@ test('Web IDE native HTTP contract and packaged asset routes', {timeout:15000}, 
       child.stdout.on('data',b=>{out+=b;if(out.includes('\n')){clearTimeout(timer);resolve(Number(out.trim()));}});
     });
     const base='http://127.0.0.1:'+port;
+    // Without ?max, the screenshot and node tree use the same physical pixel coordinates.
+    const nodeTree=await (await fetch(base+'/ui-tree')).json();
+    const screen=await fetch(base+'/screen');
+    assert.match(screen.headers.get('content-type'),/image\/png/);
+    const png=Buffer.from(await screen.arrayBuffer());
+    assert.equal(png.subarray(1,4).toString(),'PNG');
+    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[nodeTree.width,nodeTree.height]);
     const api=async(method,url,body)=>{
       const r=await fetch(base+url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
       const data=await r.json();if(!r.ok)throw Error(data.error);return data;

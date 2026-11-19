@@ -4,6 +4,7 @@ import { DevicePage } from "./components/DevicePage";
 import { FlowPage } from "./components/FlowPage";
 import { useGlobalShortcuts } from "./components/GlobalShortcuts";
 import { MirrorPage } from "./components/MirrorPage";
+import { NodeSnapshotPage } from "./components/NodeSnapshotPage";
 import { ProjectsPage } from "./components/ProjectsPage";
 import { Alert } from "./components/ui/alert";
 import { Select } from "./components/ui/select";
@@ -71,18 +72,21 @@ function Shell() {
   // The projects page holds the editor buffer, open file and logs: once opened it stays mounted (hidden) so that
   // switching pages never throws unsaved edits away. Mirror/wall still unmount (they hold device viewer slots / polls).
   const [projectsOpened, setProjectsOpened] = useState(false);
+  const [snapshotsOpened, setSnapshotsOpened] = useState(false);
+  const [snapshotUnsaved, setSnapshotUnsaved] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   const shortcuts = useGlobalShortcuts(page, setPage, lang, setLang);
   const newVersion = useUpdateBadge(inShell);
   useEffect(() => {
     if (page === "projects") setProjectsOpened(true);
+    if (page === "snapshots") setSnapshotsOpened(true);
   }, [page]);
   // "Add to flow" on the screen page: show the canvas, which takes the queued control when it mounts.
   useEffect(() => onCanvasPick(() => setPage("flows")), []);
   // Tell the shell (MainWindow.closeEvent asks before closing; the language picks the prompt's wording).
   useEffect(() => {
-    void api.setUnsaved(unsaved, lang).catch(() => undefined);
-  }, [api, unsaved, lang]);
+    void api.setUnsaved(unsaved || snapshotUnsaved, lang).catch(() => undefined);
+  }, [api, unsaved, snapshotUnsaved, lang]);
   return (
     // the provider owns the current device and asks before a switch would drop unsaved edits (the projects page may be hidden)
     <DeviceProvider unsaved={unsaved}>
@@ -130,6 +134,11 @@ function Shell() {
               <IconCloud />
               <span className="label">{t.nav.cloud}</span>
             </Button>
+            <Button variant="nav" aria-current={page === "snapshots" ? "page" : undefined} onClick={() => setPage("snapshots")}>
+              <IconGrid />
+              <span className="label">{t.nav.snapshots}</span>
+              {snapshotUnsaved && <span className="unsaved-dot" role="img" aria-label={t.snapshot.unsaved} />}
+            </Button>
           </nav>
           <div className="sidebar-foot">
             <ThemeToggle />
@@ -150,7 +159,7 @@ function Shell() {
           <header className="topbar">
             <div>
               <h1>{t.nav[page]}</h1>
-              <p className="sub">{page === "devices" ? t.subtitle : page === "mirror" ? t.mirror.subtitle : page === "wall" ? t.wall.subtitle : page === "flows" ? t.flow.subtitle : page === "cloud" ? t.cloud.subtitle : t.projects.subtitle}</p>
+              <p className="sub">{page === "devices" ? t.subtitle : page === "mirror" ? t.mirror.subtitle : page === "wall" ? t.wall.subtitle : page === "flows" ? t.flow.subtitle : page === "cloud" ? t.cloud.subtitle : page === "snapshots" ? t.snapshot.subtitle : t.projects.subtitle}</p>
             </div>
             <span className="grow" />
             <DeviceSwitcher />
@@ -175,6 +184,11 @@ function Shell() {
             {(projectsOpened || page === "projects") && (
               <div className="keep-alive" hidden={page !== "projects"}>
                 <ProjectsPage onDirtyChange={setUnsaved} />
+              </div>
+            )}
+            {(snapshotsOpened || page === "snapshots") && (
+              <div className="keep-alive" hidden={page !== "snapshots"}>
+                <NodeSnapshotPage onDirtyChange={setSnapshotUnsaved} />
               </div>
             )}
           </main>

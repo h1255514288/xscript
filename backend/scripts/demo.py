@@ -199,10 +199,20 @@ def seed_scripts(cfg: Config, s) -> None:
     import io
     import zipfile
 
+    from sqlalchemy import func
+
     from xscript_server import scripts as store
     from xscript_server.models import Script, ScriptVersion
 
     if s.query(Script).count():
+        # Older demo seeds created versions without updating the durable counter.
+        # Repair only a missing ceiling; keep edited projects and higher saved codes.
+        ceilings = s.query(ScriptVersion.script_id, func.max(ScriptVersion.version_code)).group_by(
+            ScriptVersion.script_id)
+        for sid, code in ceilings:
+            s.query(Script).filter(Script.id == sid, Script.last_version_code < code).update(
+                {Script.last_version_code: code}, synchronize_session="fetch")
+        s.commit()
         return
     for name, project, desc in (("自动签到", "auto_sign", "每天打开 App 完成签到并领取奖励"),
                                 ("农场挂机", "farm_bot", "多设备挂机收菜，结果通过 cloud.send 上报")):
@@ -217,6 +227,7 @@ def seed_scripts(cfg: Config, s) -> None:
             v = ScriptVersion(script_id=sc.id, version=ver, version_code=i + 1, notes=["首个版本", "修复点击偏移", "新增多分辨率适配"][i],
                               sha256=hashlib.sha256(data).hexdigest(), size=len(data), files=1, created_by="admin")
             s.add(v)
+            sc.last_version_code = v.version_code
             s.flush()
             d = store.version_dir(cfg, sc.id, v.id)
             d.mkdir(parents=True, exist_ok=True)

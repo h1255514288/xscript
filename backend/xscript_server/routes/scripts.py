@@ -15,10 +15,10 @@ import shutil
 import time
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -176,10 +176,16 @@ def store_version(c, request: Request, p: Principal, script_id: int, src, size: 
     digest = store.sha256_file(src)
 
     with c.db.session() as s:
+        # Reserve within the version's transaction. The row update serializes uploads
+        # on both SQLite and PostgreSQL; a failed upload rolls the reservation back.
+        code = s.scalar(update(Script).where(Script.id == script_id).values(
+            last_version_code=Script.last_version_code + 1,
+        ).returning(Script.last_version_code))
+        if code is None:
+            raise HTTPException(404, "小程序不存在")
         sc = _get(s, script_id)
         last = s.scalar(select(ScriptVersion).where(ScriptVersion.script_id == sc.id)
                         .order_by(ScriptVersion.version_code.desc()).limit(1))
-        code = (last.version_code if last else 0) + 1
         ver = version or (bump(last.version) if last else "1.0.0")
         if s.scalar(select(ScriptVersion).where(ScriptVersion.script_id == sc.id, ScriptVersion.version == ver)):
             raise HTTPException(409, "版本 %s 已存在" % ver)
@@ -200,7 +206,7 @@ def store_version(c, request: Request, p: Principal, script_id: int, src, size: 
 
 
 @router.post("/{script_id}/versions")
-async def upload_version(script_id: int, request: Request, file: UploadFile = File(...),
+async def upload_version(script_id: int, request: Request, background: BackgroundTasks, file: UploadFile = File(...),
                          version: str = Form(default=""), notes: str = Form(default="", max_length=4000),
                          publish: bool = Form(default=False), p: Principal = Depends(operator)):
     c = ctx(request)
@@ -222,27 +228,31 @@ async def upload_version(script_id: int, request: Request, file: UploadFile = Fi
                 if size > store.MAX_SOURCE_ZIP:
                     raise HTTPException(413, "工程太大（上限 %d MB）" % (store.MAX_SOURCE_ZIP // 1024 // 1024))
                 f.write(chunk)
-        return await run_in_threadpool(store_version, c, request, p, script_id, src, size, version, notes, publish)
+        result = await run_in_threadpool(store_version, c, request, p, script_id, src, size, version, notes, publish)
+        if publish:
+            background.add_task(warm_oss, c, script_id, result["id"])
+        return result
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def warm_oss(c, script_id: int, version_id: int) -> None:
     """Best-effort pre-upload of the bundle so the first /pub/update response is fast."""
-    with c.db.session() as s:
-        sc = s.get(Script, script_id)
-        v = s.get(ScriptVersion, version_id)
-        if sc is None or v is None:
-            return
-        cfg = objectstore.from_settings(c.config, get_settings(s))
-        channel, code, protect = sc.channel, v.version_code, sc.protect
-    if not cfg.active:
-        return
     try:
+        with c.db.session() as s:
+            sc = s.get(Script, script_id)
+            v = s.get(ScriptVersion, version_id)
+            if sc is None or v is None or v.script_id != script_id or sc.current_version_id != version_id:
+                return
+            cfg = objectstore.from_settings(c.config, get_settings(s))
+            channel, code, protect = sc.channel, v.version_code, sc.protect
+        if not cfg.active:
+            return
         path, digest, _ = store.bundle(c.config, script_id, version_id, protect)
         objectstore.publish(cfg, path, objectstore.bundle_key(cfg, channel, code, digest))
-    except Exception:
-        log.warning("热更新包预上传 OSS 失败，将在 /pub/update 时重试", exc_info=True)
+    except Exception as e:
+        # Cloud SDK exceptions may contain signed URLs or credentials.
+        log.warning("热更新包预上传 OSS 失败，将在 /pub/update 时重试（%s）", type(e).__name__)
 
 
 class PublishIn(BaseModel):
@@ -403,8 +413,11 @@ async def deploy(script_id: int, body: DeployIn, request: Request, p: Principal 
 # ---------------------------------------------------------------- 热更新 (public, packed apps)
 
 @public.get("/update")
-def check_update(request: Request, channel: str = "", code: int = 0, s: Session = Depends(db_session)):
+def check_update(request: Request, response: Response, channel: str = "", code: int = 0,
+                 s: Session = Depends(db_session)):
     """Latest published version for a channel, as a signed manifest the app verifies."""
+    # Includes time-limited OSS URLs, and publication / rollback must take effect immediately.
+    response.headers["Cache-Control"] = "no-store"
     sc = s.scalar(select(Script).where(Script.channel == channel)) if channel else None
     if sc is None:
         raise HTTPException(404, "unknown channel")
@@ -419,18 +432,20 @@ def check_update(request: Request, channel: str = "", code: int = 0, s: Session 
         raise HTTPException(503, str(e)) from None
     manifest = {"channel": sc.channel, "project": sc.project_name, "version": v.version,
                 "version_code": v.version_code, "sha256": digest, "size": size, "iat": int(time.time())}
-    download_url = "/pub/bundle/%s/%d.zip" % (sc.channel, v.version_code)
-    oss_config = objectstore.from_settings(c.config, settings)
-    if oss_config.active:
-        try:
+    local_url = "/pub/bundle/%s/%d.zip" % (sc.channel, v.version_code)
+    download_url = local_url
+    try:
+        oss_config = objectstore.from_settings(c.config, settings)
+        if oss_config.active:
             download_url = objectstore.publish(
                 oss_config, bundle_path, objectstore.bundle_key(oss_config, sc.channel, v.version_code, digest),
             )
-        except Exception:
-            # OSS is an optimization; the signed manifest + local download endpoint remain available.
-            log.exception("热更新包上传 OSS 失败，回退到本地下载")
+    except Exception as e:
+        # OSS is an optimization; the signed manifest + local download endpoint remain available.
+        # Do not expose SDK exceptions: they may contain signed URLs or credentials.
+        log.warning("热更新包上传 OSS 失败，回退到本地下载（%s）", type(e).__name__)
     return {"update": True, "manifest": licensing.sign(c.key, manifest), "notes": v.notes,
-            "url": download_url}
+            "url": download_url, "fallback_url": local_url}
 
 
 @public.get("/bundle/{channel}/{code}.zip", dependencies=[Depends(apk_limit)])

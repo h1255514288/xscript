@@ -40,7 +40,8 @@ class Config:
     # database for separate 打包机 (`python -m xscript_server pack-worker`) to claim.
     pack_mode: str = "local"
     # Alibaba Cloud OSS; credentials fall back to 系统设置 when the environment is empty.
-    oss_enabled: bool = False
+    # None means use the saved setting; an explicit false must override saved true.
+    oss_enabled: bool | None = None
     oss_endpoint: str = ""
     oss_bucket: str = ""
     oss_access_key: str = ""
@@ -65,7 +66,8 @@ class Config:
             key_pass=os.environ.get("XSCRIPT_KEY_PASS", ""),
             database_url=os.environ.get("XSCRIPT_DATABASE_URL", "").strip(),
             pack_mode="remote" if os.environ.get("XSCRIPT_PACK_MODE", "").strip().lower() == "remote" else "local",
-            oss_enabled=os.environ.get("XSCRIPT_OSS_ENABLED", "").strip().lower() in ("1", "true", "on", "yes"),
+            oss_enabled=(os.environ["XSCRIPT_OSS_ENABLED"].strip().lower() in ("1", "true", "on", "yes")
+                         if os.environ.get("XSCRIPT_OSS_ENABLED", "").strip() else None),
             oss_endpoint=os.environ.get("XSCRIPT_OSS_ENDPOINT", "").strip(),
             oss_bucket=os.environ.get("XSCRIPT_OSS_BUCKET", "").strip(),
             oss_access_key=os.environ.get("XSCRIPT_OSS_ACCESS_KEY_ID", "").strip(),

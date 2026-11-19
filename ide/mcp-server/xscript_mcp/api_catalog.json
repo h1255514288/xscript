@@ -16,7 +16,7 @@
         {
           "name": "click",
           "signature": "click(x, y=None, dur=20) -> bool",
-          "doc": "Tap (x, y). x may also be a Point/tuple/node."
+          "doc": "Tap (x, y). x may also be a Point with .x/.y, an (x, y) pair, or a dict with center_x/center_y. For a native Node use node.click() or pass its center_x and center_y."
         },
         {
           "name": "long_click",

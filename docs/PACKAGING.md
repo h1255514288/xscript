@@ -9,11 +9,15 @@
 - **管理后台 → APK 打包**（推荐）：上传工程 zip 或选一个小程序版本，勾选卡密 / 云控 / 热更新 / 代码保护，后台排队构建，完成后下载 APK，或生成带二维码的公开下载链接分发给用户。卡密公钥、授权服务器地址、云控地址、设备密钥和热更新频道都由后台自动填好。见 [backend/README.md](../backend/README.md) 和 [使用手册](使用手册.md) 第 5、7 节。
 - **命令行** `backend/xscript_pack.py`：适合 CI 和本地构建，参数见下文。
 
-两种方式都需要构建机上有 Android SDK、JDK 17+、Python 3.10（见 `android/build.sh`）。后台打包时，构建在运行后台的那台机器上进行。
+两种方式都需要构建机上有 Android SDK、JDK 17+、Python 3.10（见 `android/build.sh`）。后台默认 `XSCRIPT_PACK_MODE=local` 在本机串行构建；`remote` 模式由独立打包机领取任务，后台负责队列与产物接收。部署命令见[独立打包机](部署.md#打包机打包放到另一台机器)。能力预检、签名身份与界面完善建议见[打包模式计划](plans/PACKAGING-MODES-20261111.md)。
 
 Windows 的命令行和后台打包还需安装 Git for Windows，将 Git Bash 的 `bash.exe` 加入 `PATH`。Python 打包入口会显式调用 Bash；可用 `Get-Command bash` 检查。配置 `JAVA_HOME`、`ANDROID_HOME`、`XSCRIPT_BUILD_PYTHON` 时建议使用正斜杠路径，例如 `D:/android-sdk`，避免 Bash 写入 `local.properties` 后反斜杠被 Java 属性文件解释为转义。
 
 后台表单的 App 名称默认跟随当前小程序名称或 zip 文件名；更换 zip、切换来源或从小程序预设进入时会同步建议名称。手动填写后保留你的名称；清空字段后，下次选择工程恢复自动建议。展示名称与内部 Python 工程名分别填写。
+
+创建任务按“工程来源 → 应用身份 → 功能与签名 → 参数确认”四步完成。返回修改会保留输入；小程序来源在确认时固定具体版本，最后核对包名、版本码、ABI、签名和功能选项，再点「确认并开始打包」。环境读取失败时先重试，恢复前暂停创建任务。记录页头只统计当前页，打包机在窄屏以卡片展示。实现与验收见[打包工作台交付](features/FEATURE-022-delivery.md)；这不代表服务器已部署该前端或配置好真实构建环境。
+
+启用热更新时，确认页另显示频道、内置代码版本与分发策略；APK `versionCode` 与代码版本分别管理。历史版本打出的包仍会跟随小程序当前发布版本，可能升级或回滚，内部工程名必须与小程序相同。OSS / CDN 凭据留在后台；接入与本地回退见[热更新与 OSS 指南](HOT_UPDATE_OSS.md)，新增客户端回退需重建并安装新版 APK。
 
 ## 命令行打包
 

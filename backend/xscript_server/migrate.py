@@ -12,6 +12,7 @@ steps must use DDL both databases accept: `BOOLEAN ... DEFAULT false`, `BIGINT` 
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Callable
 
@@ -88,7 +89,59 @@ def _v9(conn: Connection) -> None:
     _add_column(conn, "resellers", "unpriced", "VARCHAR(8) NOT NULL DEFAULT 'free'")
 
 
-STEPS: list[Callable[[Connection], None]] = [_v1, _v2, _v3, _v4, _v5, _v6, _v7, _v8, _v9]
+def _v10(conn: Connection) -> None:
+    """Persist each channel's version-code ceiling, including recoverable deleted history."""
+    inspector = inspect(conn)
+    if not inspector.has_table("scripts"):
+        return
+    _add_column(conn, "scripts", "last_version_code", "BIGINT NOT NULL DEFAULT 0")
+    ceilings: dict[int, int] = {}
+
+    def remember(script_id, code) -> None:
+        if isinstance(script_id, bool) or isinstance(code, bool):
+            return
+        try:
+            sid, value = int(script_id), int(code)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if sid > 0 and value > 0:
+            ceilings[sid] = max(ceilings.get(sid, 0), value)
+
+    if inspector.has_table("script_versions"):
+        for sid, code in conn.execute(text(
+            "SELECT script_id, max(version_code) FROM script_versions GROUP BY script_id",
+        )):
+            remember(sid, code)
+
+    # Deleting a version already removed its row on older servers. Preserve codes
+    # still recorded by audit/pack history so devices on that deleted version update.
+    # If all such history was also purged, its old ceiling cannot be reconstructed.
+    def history(table: str, column: str, where: str = ""):
+        if not inspector.has_table(table):
+            return
+        cols = {c["name"] for c in inspector.get_columns(table)}
+        if column not in cols or where and "action" not in cols:
+            return
+        for value, in conn.execute(text("SELECT %s FROM %s%s" % (column, table, where))).yield_per(1000):
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    continue
+            if isinstance(value, dict):
+                yield value
+
+    for detail in history("audit_log", "detail", " WHERE action = 'script.version'"):
+        remember(detail.get("id"), detail.get("code"))
+    for options in history("pack_jobs", "options"):
+        remember(options.get("script_id"), options.get("script_code"))
+    for sid, code in ceilings.items():
+        conn.execute(text(
+            "UPDATE scripts SET last_version_code = :code WHERE id = :id AND last_version_code < :code",
+        ), {"id": sid, "code": code})
+
+
+STEPS: list[Callable[[Connection], None]] = [_v1, _v2, _v3, _v4, _v5, _v6, _v7, _v8, _v9, _v10]
 LATEST = len(STEPS)
 
 

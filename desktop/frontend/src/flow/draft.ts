@@ -5,7 +5,7 @@ import type { FlowLayout } from "./layout";
 export interface FlowDraft {
   /** What the text editor showed, possibly mid-edit (the text→canvas sync is debounced). */
   text: string;
-  /** The last text that parsed, used when `text` does not. */
+  /** The last text that parsed, used for the canvas when `text` does not. Raw editor text is still preserved. */
   valid: string;
   layout: FlowLayout;
 }

@@ -21,11 +21,11 @@ export function usePageVisible(): boolean {
 export function PageHeader({ title, desc, extra }: { title: ReactNode; desc?: ReactNode; extra?: ReactNode }) {
   return (
     <div className="page-header">
-      <div>
-        <h2>{title}</h2>
+      <div className="page-heading">
+        <h1>{title}</h1>
         {desc && <p>{desc}</p>}
       </div>
-      {extra && <Space wrap>{extra}</Space>}
+      {extra && <Space wrap className="page-actions">{extra}</Space>}
     </div>
   );
 }
@@ -102,8 +102,8 @@ export function ThemeSwitch() {
 export function CopyText({ text, children, mono = true }: { text: string; children?: ReactNode; mono?: boolean }) {
   const { message } = App.useApp();
   return (
-    <Space size={4}>
-      <span className={mono ? "mono" : undefined}>{children ?? text}</span>
+    <span className="copy-text">
+      <span className={"copy-text-value" + (mono ? " mono" : "")}>{children ?? text}</span>
       <Tooltip title="复制">
         <Button
           type="text"
@@ -112,11 +112,11 @@ export function CopyText({ text, children, mono = true }: { text: string; childr
           icon={<CopyOutlined />}
           onClick={(e) => {
             e.stopPropagation();
-            copy(text).then(() => message.success("已复制"));
+            copy(text).then(() => message.success("已复制")).catch(() => message.error("复制失败，请选择文本手动复制"));
           }}
         />
       </Tooltip>
-    </Space>
+    </span>
   );
 }
 

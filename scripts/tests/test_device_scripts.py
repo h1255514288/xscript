@@ -79,13 +79,14 @@ class DeviceScriptsTest(unittest.TestCase):
         self.assertFalse(hasattr(m, "wait_idle"), "use the shared devauth.wait_idle")
     def test_every_run_request_waits_for_an_idle_device(self):
         # a run request while a script still runs (or is winding down) answers 409: wait with devauth.wait_idle first
-        # (or an explicit /status "running" loop) within the few lines before each POST .../run
+        # (or require_idle's immediate busy rejection / an explicit /status loop)
+        # within the few lines before each POST .../run
         post_run = re.compile(r"""["']POST["'],\s*[^\n]*/run["']""")
         bad = []
         for p in PY:
             lines = p.read_text(encoding="utf-8").splitlines()
             for i, line in enumerate(lines):
-                if post_run.search(line) and not any("wait_idle(" in s or '"/status")' in s and "running" in s
+                if post_run.search(line) and not any(re.search(r"\b(?:wait_idle|require_idle)\(", s) or '"/status")' in s and "running" in s
                                                       for s in lines[max(0, i - 6):i]):
                     bad.append(f"{p.name}:{i + 1}")
         self.assertEqual(bad, [], "POST .../run without waiting for an idle device first")

@@ -118,7 +118,7 @@ describe("canvas inbox and draft", () => {
     expect(takeCanvasPicks()).toEqual([]);
   });
 
-  it("keeps the flow across page visits and falls back to the sample when the kept text is broken", () => {
+  it("keeps unfinished text across page visits and uses the last valid graph or sample for the canvas", () => {
     const first = render(<FlowPage />);
     const edited = ["flow mine  # xflow 1", "on start:", '  hello: log(message="hi")', ""].join("\n");
     fireEvent.change(screen.getByRole("textbox", { name: "流程文本" }), { target: { value: edited } });
@@ -129,11 +129,14 @@ describe("canvas inbox and draft", () => {
     second.unmount();
     keepDraft({ text: "half typed (", valid: edited, layout: layoutFromGraph(parse(edited)) });
     const third = render(<FlowPage />);
-    expect(flowText()).toContain('hello: log(message="hi")');
+    expect(flowText()).toBe("half typed (");
+    expect(third.container.querySelector('[data-id="hello"]')).not.toBeNull();
+    expect(readDraft()?.text).toBe("half typed (");
     third.unmount();
     keepDraft({ text: "this is not a flow", valid: "nor this", layout: layoutFromGraph(parse(SAMPLE_FLOW)) });
-    render(<FlowPage />);
-    expect(flowText()).toContain("flow daily_signin");
+    const fourth = render(<FlowPage />);
+    expect(flowText()).toBe("this is not a flow");
+    expect(fourth.container.querySelector('[data-id="open"]')).not.toBeNull();
     clearDraft();
     expect(readDraft()).toBeNull();
   });

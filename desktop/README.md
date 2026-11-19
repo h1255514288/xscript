@@ -205,6 +205,38 @@ cd ../app && python3.10 -m venv .venv && .venv/bin/pip install -e '.[test]'
 前端热更新开发：`cd frontend && npm run dev`，再 `python -m xscript_desktop --dev-url http://localhost:5173`（外壳会把 `qwebchannel.js` 注入页面）。
 直接用浏览器打开 `http://localhost:5173` 是「演示模式」（假数据，不连设备）。
 
+## 运行预检、追踪报告与节点快照（FEATURE-014–016）
+
+三个功能已纳入当前主目录源码，与现有 CLI 共用编译器和桌面 RPC。开发环境构建 `npm --prefix desktop/frontend run build` 后，以配置好依赖的 Python 从 `desktop/app` 启动 `python -m xscript_desktop --data-dir <独立测试目录>`；旧安装包没有这些新增入口。
+
+- **流程 → 检查运行条件**：读取所选设备状态，结合当前流程说明缺少或尚未验证的能力。设备运行前也检查；明确继续时重新读取状态，设备或流程变化后不沿用旧确认。检查本身不部署、不试动作或模型。
+- **流程 → 底栏“轨迹” → 导出追踪报告…**：通过桌面保存对话框导出当前观察日志、来源、错误及最后成功启动的构建。默认不取设备内容；可选附导出时的屏幕与控件树，失败保留原错误和缺项说明。这仍是当前观察材料，不是按次运行自动归档。
+- **侧栏 → 节点快照（Ctrl/⌘+7）**：显式采集树与可选截图，保存 `.xscript-nodes.json`；断开设备后仍可重开、浏览、按属性查询及复制代码。冻结来源不会随设备切换改变，快照与报告均不自动上传。
+
+采集快照后切页仍保留未保存内容；恢复、继续运行、保存与取消按页面提示操作。源码组合验证、3–8 步验收及当前限制见 [本轮桌面交付](../docs/features/DESKTOP-INTEGRATION-20261111-delivery.md)，三份独立功能说明分别为 [报告](../docs/features/FEATURE-014-trace-report.md)、[预检](../docs/features/FEATURE-015-runtime-preflight.md)、[快照](../docs/features/FEATURE-016-node-snapshot.md)。本轮没有发布新安装包，mock 自动检查不等于真实设备业务验收。
+
+## 离线流程 CLI（FEATURE-013）
+
+无需启动桌面窗口或连接设备，即可在终端/CI 校验 `.xflow` 文本或 `.json` 语义图，并编译为 Python。需要仓库开发指南要求的 Node 版本，首次构建使用已有 npm 依赖：
+
+```bash
+cd desktop/frontend
+npm ci
+npm run build:cli
+npm run --silent flow -- check ../schema/golden/daily_signin.xflow --json
+npm run --silent flow -- compile ../schema/golden/daily_signin.xflow -o daily_signin.py --map daily_signin.xflow.map.json
+```
+
+`dist/cli/xflow.mjs` 是独立 bundle，可复制后用 `node /path/to/xflow.mjs check /path/to/flow.xflow` 运行，只需 Node。源码改动后重新 `build:cli`。CLI 构建不覆盖桌面网页产物。
+
+`check` 同时验证能否编译；`--json` 输出机器可读报告。`compile` 不带 `-o` 时只把 Python 写入 stdout，诊断写 stderr；`--map` 可单独指定，映射中的文件名为输出 basename（stdout 时为 `main.py`）。默认无 trace，`--trace` 使用画布的追踪模式。参数详情用 `npm run --silent flow -- --help` 查看。
+
+退出码 `0` 成功（允许警告）、`1` 流程错误、`2` 参数或 I/O 错误。CI 可用 `--warnings-as-errors` 把警告也当失败；JSON 报告的 `ok` 与此退出状态一致。CLI 不执行 Python 或设备操作，不替代设备验证；代码节点的任意 Python 内容仍需在目标运行时检验。验收步骤及限制见 [FEATURE-013](../docs/features/FEATURE-013-flow-cli.md)。
+
+`E303` 会拒绝同一作用域中转换为同一个 Python 名称的标识符（如 `class` / `class_`）、`__debug__` 绑定及重复/非法形参。手写和折叠的代码节点源码行均写入 map，trace 编译在调用前产生 enter、成功后产生 span，异常可按最深 traceback 帧定位回节点。
+
+已有空闲模拟器/设备时，可以另外运行 `python scripts/device_flow_cli_e2e.py http://127.0.0.1:PORT --serial SERIAL --artifacts build/flow-cli-device`（从仓库根目录执行；先用 ADB 转发实际设备端口）。该脚本使用真实 CLI 编译，只读观察当前界面，运行 UUID 临时工程后清理，并验证普通/trace/故意失败的映射；不清除用户工程和全局日志。设备 API 会更新上次运行选择。11 月 9 日 Android 14 模拟器结果见 [交付记录](../docs/features/FEATURE-013-delivery.md#模拟器执行验证2026-11-09)。
+
 ## 测试
 
 完整方案与用例编号表：[`docs/桌面端-测试方案.md`](../docs/桌面端-测试方案.md)（分层：单元 / 集成 / 前端组件 / 真实外壳 e2e / 安全 / 视觉回归 / 性能 / Windows 逻辑模拟 / 真机）。
@@ -218,6 +250,8 @@ python desktop/app/tools/gen_test_matrix.py --check                             
 ```
 
 e2e 用例要先 `npm run build`（否则自动跳过）。视觉回归的基线按平台存放（`app/tests/baselines/darwin/`，只有 macOS 的；Linux CI 与 Windows 没有基线所以跳过）；`XSCRIPT_UPDATE_BASELINES=1 pytest -m visual` 重新生成。
+
+前端的 Python 编译/执行回归优先使用 `XSCRIPT_TEST_PYTHON`、其次 `PYTHON`；未指定时 Windows 用 `python`，其它系统用 `python3`。Windows 建议同时设置 `PYTHONUTF8=1`，保证中文输出一致。CLI 的真实 bundle 子进程测试不需要 Python。
 
 ## 设备连接的约定
 

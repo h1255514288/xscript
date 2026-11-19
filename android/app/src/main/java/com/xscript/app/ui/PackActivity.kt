@@ -6,8 +6,6 @@ import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.ComponentName
 import android.content.Intent
-import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -30,6 +28,8 @@ import com.xscript.app.license.LicenseManager
 import com.xscript.app.pack.AppOps
 import com.xscript.app.pack.AppOpsModel
 import com.xscript.app.pack.PackInstaller
+import com.xscript.app.permission.SettingsNavigator
+import com.xscript.app.permission.SettingsRoutes.Target
 import com.xscript.app.root.RootShell
 import com.xscript.app.runtime.RunState
 import com.xscript.app.runtime.ScriptService
@@ -63,6 +63,7 @@ class PackActivity : AppCompatActivity() {
     private var rowNotice: UiKit.Row? = null
     private var rowUpdate: UiKit.Row? = null
     private var updateDialog: AlertDialog? = null
+    private var updatePrompt: AppOpsModel.UpdatePrompt? = null
     private var coldStart = true
     private var noticeDialog: AlertDialog? = null
 
@@ -78,8 +79,7 @@ class PackActivity : AppCompatActivity() {
     }
 
     private fun requestCapture() {
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        capturePermission.launch(mgr.createScreenCaptureIntent())
+        capturePermission.launch(CaptureEngine.permissionIntent(this))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -125,18 +125,16 @@ class PackActivity : AppCompatActivity() {
         permsHeader = UiKit.section(col, "权限")
         val perms = UiKit.card(col, UiKit.Space.S)
         rowA11y = UiKit.row(perms, R.drawable.ic_sym_accessibility_new, "无障碍服务") {
-            startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+            SettingsNavigator.open(this, Target.ACCESSIBILITY)
         }
         rowFloat = UiKit.row(perms, R.drawable.ic_sym_picture_in_picture, "悬浮窗显示") { FloatControl.chooseMode(this) { refresh() } }
         rowOverlay = UiKit.row(perms, R.drawable.ic_sym_layers, "悬浮窗权限") {
-            startActivity(FloatControl.permissionIntent(this))
+            SettingsNavigator.open(this, Target.OVERLAY)
         }
         rowCapture = UiKit.row(perms, R.drawable.ic_sym_screenshot_monitor, "截图权限") { requestCapture() }
         rowRoot = UiKit.row(perms, R.drawable.ic_sym_terminal, "Root 权限") { RootShell.probeAsync { runOnUiThread { refresh() } } }
         rowBattery = UiKit.row(perms, R.drawable.ic_sym_battery_saver, "后台运行") {
-            startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            })
+            SettingsNavigator.open(this, Target.BATTERY)
         }
         if (com.xscript.app.settings.Settings.cloudUrl.isNotEmpty()) {
             UiKit.section(col, "云控")
@@ -241,16 +239,20 @@ class PackActivity : AppCompatActivity() {
     private fun afterCheck() {
         if (isFinishing || !AppOps.enabled()) return
         val u = AppOps.update(this)
-        if (u != null && AppOps.mustUpdate(this)) {
-            showUpdateDialog(u, true)
-            return
-        }
         val unseen = AppOps.unseenNotices(this)
-        if (unseen.isNotEmpty()) {
-            showNotices(unseen, all = false)
-            return
+        val shown = updatePrompt.takeIf { updateDialog?.isShowing == true }
+        val decision = AppOpsModel.promptAfterCheck(
+            shown, u, AppOps.installedCode(this), AppOps.server(), AppOps.dismissedCode(this), unseen.isNotEmpty(),
+        )
+        if (decision.action == AppOpsModel.PromptAction.KEEP_UPDATE) return
+        // The cached force policy may have opened the dialog before the fresh server
+        // answer arrived. Reconcile it even when the answer no longer offers any update.
+        if (shown != null) updateDialog?.dismiss()
+        when (decision.action) {
+            AppOpsModel.PromptAction.SHOW_UPDATE -> if (u != null) showUpdateDialog(u, decision.update!!.force)
+            AppOpsModel.PromptAction.SHOW_NOTICES -> showNotices(unseen, all = false)
+            else -> Unit
         }
-        if (u != null && AppOps.offerUpdate(this) && AppOps.dismissedCode(this) != u.latestCode) showUpdateDialog(u, false)
     }
 
     private fun showNotices(items: List<AppOpsModel.Notice>, all: Boolean) {
@@ -272,7 +274,11 @@ class PackActivity : AppCompatActivity() {
     }
 
     private fun showUpdateDialog(u: AppOpsModel.Update, force: Boolean) {
-        if (updateDialog?.isShowing == true) return
+        val prompt = AppOpsModel.updatePrompt(u, force)
+        if (updateDialog?.isShowing == true) {
+            if (updatePrompt == prompt) return
+            updateDialog?.dismiss()
+        }
         noticeDialog?.dismiss()
         val server = AppOps.server()
         val resolved = AppOpsModel.resolveUrl(server, u.url)
@@ -286,19 +292,29 @@ class PackActivity : AppCompatActivity() {
             .setPositiveButton(if (inApp) "下载并安装" else "打开下载页", null)
         if (!force) b.setNegativeButton("稍后") { _, _ -> AppOps.dismissUpdate(this, u.latestCode) }
         val d = b.create()
+        d.setOnDismissListener {
+            if (updateDialog === d) {
+                updateDialog = null
+                updatePrompt = null
+            }
+        }
         d.setCanceledOnTouchOutside(!force)
         d.show()
         updateDialog = d
+        updatePrompt = prompt
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { btn ->
             if (!inApp) {
-                AppOps.openExternal(this, u)
+                AppOps.openExternal(this, u)?.let { problem -> d.setMessage(msg + "\n\n" + problem) }
                 return@setOnClickListener
             }
             btn.isEnabled = false
             d.setMessage(msg + "\n\n下载中 0%")
             thread(name = "xscript-apk-download") {
-                val r = AppOps.download(this, u) { pct -> runOnUiThread { d.setMessage("$msg\n\n下载中 $pct%") } }
+                val r = AppOps.download(this, u) { pct -> runOnUiThread {
+                    if (updateDialog === d && d.isShowing) d.setMessage("$msg\n\n下载中 $pct%")
+                } }
                 runOnUiThread {
+                    if (isFinishing || updateDialog !== d || !d.isShowing) return@runOnUiThread
                     val file = r.file
                     if (file == null) {
                         d.setMessage(msg + "\n\n" + r.error)

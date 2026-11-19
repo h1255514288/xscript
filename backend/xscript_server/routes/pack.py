@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import scripts as scripts_store
+from .. import oss as objectstore
 from ..audit import get_settings
 from ..deps import Principal, apk_limit, ctx, db_session, operator, paginate, pub_limit, record, viewer
 from ..models import AppUpdate, DeviceKey, PackJob, Script, ScriptVersion, ShareLink
@@ -79,8 +80,15 @@ def job_out(j: PackJob, position: int | None = None) -> dict[str, Any]:
 def pack_info(request: Request, p: Principal = Depends(viewer), s: Session = Depends(db_session)):
     c = ctx(request)
     ok, why = c.packer.available()
+    settings = get_settings(s)
+    storage = objectstore.from_settings(c.config, settings)
     return {"available": ok, "reason": why, "release_signing": c.packer.release_signing(), "mode": c.config.pack_mode,
-            "public_url": get_settings(s)["public_url"]}
+            "public_url": settings["public_url"],
+            # This is a delivery policy, not evidence that cloud connectivity was tested.
+            # Credentials and bucket details remain in the admin settings endpoint.
+            "hot_update": {"delivery": ("cdn" if storage.public_base else "oss") if storage.active else "local",
+                           "oss_enabled": storage.enabled, "oss_configured": storage.configured,
+                           "fallback": "local"}}
 
 
 @router.get("/jobs")

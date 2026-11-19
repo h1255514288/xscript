@@ -36,6 +36,7 @@
   <div class="ide-toolbar" role="toolbar" aria-label="编辑与运行">
    <button id="sidebar-toggle" type="button" aria-expanded="false" aria-controls="files-drawer" title="显示/隐藏工程与文件">☰ 文件</button>
    <button id="save" type="button" disabled><i data-i="save"></i> 保存 <kbd>⌘/Ctrl S</kbd></button>
+   <button id="drafts" type="button" disabled aria-label="本机草稿" title="本机草稿：预览、恢复和导出当前工程备份"><i data-i="clock"></i><span>本机草稿</span></button>
    <button id="run" class="primary" type="button" disabled><i data-i="play"></i> 保存并运行 <kbd>F6</kbd></button>
    <button id="debug-run" type="button" disabled>保存并调试</button>
    <button id="stop" type="button" disabled>停止 <kbd>Shift F6</kbd></button>
@@ -48,7 +49,7 @@
    <div class="ide-heading"><strong>手机截图</strong><button id="shot-take" type="button">重新截图</button><button id="shot-save" type="button" disabled title="保存为当前工程 res/img/shot-时间.png">保存到工程</button><button id="shot-download" type="button" disabled>下载</button><button id="shot-insert" type="button" disabled title="在编辑器光标处插入 x, y">插入坐标</button><span id="shot-swatch" class="shot-swatch" hidden></span><span id="shot-info" class="shot-info" role="status" aria-live="polite"></span><span class="spacer"></span><button id="shot-close" type="button" aria-label="关闭截图面板">关闭</button></div>
    <div class="shot-body"><canvas id="shot-canvas" width="1" height="1" hidden aria-label="手机截图，点击取坐标和颜色"></canvas></div>
   </section>
-  <div class="ide-status"><span class="ide-status-left"><span id="message" role="status" aria-live="polite">正在读取工程…</span><button id="run-a11y" type="button" hidden title="在手机上打开所缺权限的系统设置页（截图权限则弹出授权），开启后再运行">打开手机无障碍设置</button></span><span class="ide-status-right"><button id="problems" type="button" class="problems" title="语法检查（本地，不执行代码）；点击跳到下一个问题" hidden></button><label class="auto-complete" title="Ctrl+空格 随时触发补全"><input type="checkbox" id="auto-complete" checked> 自动补全</label><span id="cursor">行 1，列 1</span></span></div>
+  <div class="ide-status"><span class="ide-status-left"><span id="message" role="status" aria-live="polite">正在读取工程…</span><button id="run-a11y" type="button" hidden title="在手机上打开所缺权限的系统设置页（截图权限则弹出授权），开启后再运行">打开手机无障碍设置</button></span><span class="ide-status-right"><span id="draft-status" role="status" aria-live="polite"></span><button id="problems" type="button" class="problems" title="语法检查（本地，不执行代码）；点击跳到下一个问题" hidden></button><label class="auto-complete" title="Ctrl+空格 随时触发补全"><input type="checkbox" id="auto-complete" checked> 自动补全</label><span id="cursor">行 1，列 1</span></span></div>
   <section class="ide-debug" aria-label="断点调试">
    <div class="ide-heading"><strong>断点调试</strong><span id="debug-state" role="status">未连接</span><span class="spacer"></span>
    <button id="breakpoint" type="button" disabled>切换当前行断点</button>
@@ -60,5 +61,5 @@
  </section>
 </main>
 <!-- one request for all scripts (ToolsRouter.combo); order as listed -->
-<script src="/tools/ui/combo.js?f=common.js,editor-model.js,editor-syntax.js,editor-debug.js,editor-api.js,editor-docs.js,editor-complete.js,editor-parse.js,editor-check.js,editor-symbols.js,editor-assist.js,editor-search.js,editor-panels.js,editor-nodes.js,ui-form.js,ui-designer.js,editor.js"></script>
+<script src="/tools/ui/combo.js?f=common.js,editor-drafts.js,editor-model.js,editor-syntax.js,editor-debug.js,editor-api.js,editor-docs.js,editor-complete.js,editor-parse.js,editor-check.js,editor-symbols.js,editor-assist.js,editor-search.js,editor-panels.js,editor-nodes.js,ui-form.js,ui-designer.js,editor-drafts-ui.js,editor.js"></script>
 </body></html>

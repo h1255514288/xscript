@@ -26,7 +26,7 @@ from .services.secrets import MemoryBackend, NameIndex, SecretError, SecretStore
 from .services.store import AppStore, SavedDevice, StoreError, StoreSyncCache
 from .services.tool_pages import TITLES, paired_url, tool_url
 from .services.updater import UpdateError, UpdateService
-from .services import diagnostics
+from .services import diagnostics, flow_preflight, flow_reports, node_snapshots
 
 ACTION_TYPES = ("click", "swipe", "input", "key")
 MAX_FILE_CHARS = 2 * 1024 * 1024  # stays under the bridge's 4 MiB request cap even after JSON escaping
@@ -106,7 +106,9 @@ class AppContext:
         self.debug_options: dict[str, Any] = {}  # tests shorten the poll intervals
         self.pick_directory: Callable[[str], Awaitable[str | None]] | None = None
         self.open_tools: Callable[[str, int, str, str], Awaitable[None]] | None = None
-        self.save_file: Callable[[], Awaitable[str | None]] | None = None
+        # FileSaver also accepts no arguments for the existing screenshot export.
+        self.save_file: Callable[..., Awaitable[str | None]] | None = None
+        self.open_file: Callable[[str, str], Awaitable[str | None]] | None = None
         self.copy_text: Callable[[str], Awaitable[None]] | None = None
         self.adb = adb or AdbService()
         db_path = data_dir / "desktop.db" if data_dir else None
@@ -529,6 +531,18 @@ class AppContext:
                     out.append(rec.to_dict())
             return {"devices": out, "notice": self.store.notice, "noticeDetail": self.store.notice_detail}
 
+        @d.method("flow.checkRuntime")
+        @_map_errors
+        async def flow_check_runtime(params: dict[str, Any]) -> dict[str, Any]:
+            device_id = param(params, "id", str)
+            try:
+                record = self.devices.get(device_id)
+            except KeyError:
+                client = None
+            else:
+                client = record.client
+            return await flow_preflight.check_runtime(device_id, client)
+
         @d.method("flow.recordRun")
         @_map_errors
         async def flow_record_run(params: dict[str, Any]) -> dict[str, Any]:
@@ -561,6 +575,41 @@ class AppContext:
         async def flow_list_runs(params: dict[str, Any]) -> dict[str, Any]:
             limit = int(params.get("limit") or 20)
             return {"runs": await self.store.aexec(self.store._list_runs, limit)}
+
+        @d.method("flow.exportReport")
+        @_map_errors
+        async def flow_export_report(params: dict[str, Any]) -> dict[str, Any]:
+            report = flow_reports.validate_report(param(params, "report", dict))
+            include = param(params, "includeDeviceEvidence", bool, default=False)
+            device_id = param(params, "deviceId", str, default="")
+            if include and (report["source"] != "device-follow" or device_id != report.get("deviceId")):
+                raise RpcError("rpc.bad_params", "evidence device must match the observed log device")
+            if self.save_file is None:
+                raise RpcError("app.unavailable", "no save dialog in this mode")
+            name = "xscript-flow-report-%s.zip" % time.strftime("%Y%m%d-%H%M%S")
+            chosen = await self.save_file("导出追踪报告" if self.ui_lang == "zh" else "Export trace report", name, "Zip (*.zip)")
+            if not chosen:
+                return {"saved": False}
+            # Ask where to save first: cancelling must neither contact a device nor collect screen contents.
+            evidence = None
+            if include:
+                try:
+                    record = self.devices.get(device_id)
+                    if record.state != "online" or record.client is None:
+                        raise ValueError("observed device is offline")
+                except (KeyError, ValueError) as e:
+                    evidence = await flow_reports.collect_evidence(None, unavailable=str(e))
+                else:
+                    # Use the already observed channel; do not change run mode, request permissions or read settings.
+                    mode = 1 if record.status.get("channel") == "root" else 0
+                    evidence = await flow_reports.collect_evidence(record.client, mode)
+            data, files, warnings = await asyncio.to_thread(flow_reports.build_bundle, report, evidence)
+            destination = Path(chosen)
+            try:
+                await asyncio.to_thread(flow_reports.save_bundle, destination, data)
+            except OSError as e:
+                raise RpcError("flow.export_failed", diagnostics.redact("Could not save trace report: " + str(e))) from e
+            return {"saved": True, "path": str(destination), "bytes": len(data), "files": files, "warnings": warnings}
 
         @d.method("device.pair")
         @_map_errors
@@ -1197,6 +1246,51 @@ class AppContext:
             return {"ok": True}
 
         # ---- device tools window, inspector, color, screenshot (design §11.1, §12.1) ----------------------------------------
+
+        @d.method("nodeSnapshot.capture")
+        async def node_snapshot_capture(params: dict[str, Any]) -> dict[str, Any]:
+            device_id = param(params, "id", str)
+            mode = param(params, "mode", int, default=1)
+            include_screenshot = param(params, "includeScreenshot", bool, default=True)
+            try:
+                record = self.devices.get(device_id)
+            except KeyError as e:
+                raise RpcError("device.not_found", "No such connected device") from e
+            try:
+                return await node_snapshots.capture_snapshot(record, mode, include_screenshot)
+            except node_snapshots.NodeSnapshotError as e:
+                raise RpcError(e.code, str(e)) from e
+
+        @d.method("nodeSnapshot.save")
+        async def node_snapshot_save(params: dict[str, Any]) -> dict[str, Any]:
+            snapshot = param(params, "snapshot", dict)
+            try:
+                data = await asyncio.to_thread(node_snapshots.encode_snapshot, snapshot)
+                if self.save_file is None:
+                    raise RpcError("app.unavailable", "No save dialog in this mode")
+                name = "xscript-nodes-%s%s" % (time.strftime("%Y%m%d-%H%M%S"), node_snapshots.EXTENSION)
+                chosen = await self.save_file("保存节点快照" if self.ui_lang == "zh" else "Save node snapshot",
+                                              name, "XScript nodes (*.xscript-nodes.json)")
+                if not chosen:
+                    return {"saved": False}
+                path, size = await asyncio.to_thread(node_snapshots.save_snapshot, chosen, data)
+                return {"saved": True, "path": str(path), "bytes": size}
+            except node_snapshots.NodeSnapshotError as e:
+                raise RpcError(e.code, str(e)) from e
+
+        @d.method("nodeSnapshot.open")
+        async def node_snapshot_open(params: dict[str, Any]) -> dict[str, Any]:
+            if self.open_file is None:
+                raise RpcError("app.unavailable", "No open dialog in this mode")
+            chosen = await self.open_file("打开节点快照" if self.ui_lang == "zh" else "Open node snapshot",
+                                          "XScript nodes (*.xscript-nodes.json)")
+            if not chosen:
+                return {"opened": False}
+            try:
+                snapshot = await asyncio.to_thread(node_snapshots.load_snapshot, chosen)
+                return {"opened": True, "snapshot": snapshot, "path": str(Path(chosen))}
+            except node_snapshots.NodeSnapshotError as e:
+                raise RpcError(e.code, str(e)) from e
 
         @d.method("tools.open")
         @_map_errors

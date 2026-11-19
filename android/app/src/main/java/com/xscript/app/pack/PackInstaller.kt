@@ -3,6 +3,7 @@ package com.xscript.app.pack
 import android.content.Context
 import com.xscript.app.BuildConfig
 import com.xscript.app.project.ProjectStore
+import com.xscript.app.project.swapProjectDirectories
 import com.xscript.app.settings.Settings
 import java.io.File
 
@@ -23,20 +24,7 @@ object PackInstaller {
         val store = ProjectStore(context)
         if (prefs.getLong("installed_version", -1L) == version && store.exists(project)) return
         val target = store.dir(project)
-        val staging = File(target.parentFile, ".pack-" + System.nanoTime())
-        try {
-            copyAssets(context, "pack/$project", staging)
-            require(ProjectStore.hasEntry(staging)) { "packed project has no __init__.py" }
-            // The shipped copy replaces the old one. Scripts keep state in KeyValue, which is
-            // stored outside the project directory.
-            target.deleteRecursively()
-            target.parentFile?.mkdirs()
-            if (!staging.renameTo(target)) {
-                staging.copyRecursively(target, overwrite = true)
-            }
-        } finally {
-            staging.deleteRecursively()
-        }
+        installBundledProject(target) { staging -> copyAssets(context, "pack/$project", staging) }
         prefs.edit().putLong("installed_version", version).apply()
         // The APK's copy replaced any 热更新 install; the next check fetches the current version again.
         UpdateChecker.resetToBundled(context)
@@ -69,5 +57,24 @@ object PackInstaller {
     fun versionCode(context: Context): Long {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }
+}
+
+/** Prepare the complete APK copy before replacing the current (possibly hot-updated) project. */
+internal fun installBundledProject(
+    target: File,
+    rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+    copyAssets: (File) -> Unit,
+) {
+    val staging = File(target.parentFile, ".pack-" + System.nanoTime())
+    val backup = File(target.parentFile, ".pack-backup-" + System.nanoTime())
+    try {
+        copyAssets(staging)
+        require(ProjectStore.hasEntry(staging)) { "packed project has no __init__.py" }
+        // Scripts keep KeyValue state outside the project directory. Keep the old tree
+        // until the replacement succeeds, so ensure() cannot mark a partial install complete.
+        swapProjectDirectories(staging, target, backup, rename)
+    } finally {
+        staging.deleteRecursively()
     }
 }

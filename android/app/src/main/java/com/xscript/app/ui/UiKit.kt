@@ -74,6 +74,8 @@ object UiKit {
         const val BUTTON_MIN_WIDTH = 72f
         const val RUN_CARD = 88f
         const val FLOAT_BUTTON = 64f
+        /** Idle ball, 10% smaller than the original 48dp diameter. */
+        const val FLOAT_BALL = MIN_TOUCH_DP * 0.9f
         const val FLOAT_TITLE_MAX = 140f
     }
 
@@ -88,7 +90,7 @@ object UiKit {
         const val BODY = 14f
         const val LABEL = 13f
         const val CAPTION = 12f
-        /** Only the 48dp floating ball, whose timer must fit its circle. */
+        /** Only the floating ball, whose timer must fit its circle. */
         const val BADGE = 11f
     }
 

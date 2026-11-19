@@ -104,13 +104,78 @@ test('importEdit adds a missing import after the leading imports, once', () => {
   const L = 'from xscript.android import node';
   assert.deepEqual(N.importEdit('', L), {at: 0, text: L + '\n'});
   assert.deepEqual(N.importEdit('x = 1\n', L), {at: 0, text: L + '\n'});
-  assert.deepEqual(N.importEdit('# demo\n\nx = 1\n', L), {at: 0, text: L + '\n'});
+  assert.deepEqual(N.importEdit('# demo\n\nx = 1\n', L), {at: '# demo\n\n'.length, text: L + '\n'});
   assert.deepEqual(N.importEdit('import time\nfrom os import path\n\nx = 1\n', L), {at: 'import time\nfrom os import path\n'.length, text: L + '\n'});
   assert.equal(N.importEdit('import time\n' + L + '\n', L), null);
   assert.equal(N.importEdit('from xscript.android import action, node\n', L), null);
   assert.equal(N.importEdit('from xscript.android import (node, action)\n', L), null);
   assert.notEqual(N.importEdit('from xscript.android import node as n\n', L), null);   // aliased: `node.` would not resolve
   assert.notEqual(N.importEdit('from xscript.android import nodes\n', L), null);
+});
+
+test('inserted imports preserve Python headers, docstrings and complete import statements', () => {
+  const L = 'from xscript.android import node';
+  const fixtures = [
+    '"""Project description."""\nfrom __future__ import annotations\n\ndef main():\n    pass\n',
+    '#!/usr/bin/env python\n# coding: utf-8\n\nr"""First line\nEscaped \\""" marker\nLast line"""\nfrom __future__ import (\n    annotations,\n)\n\nvalue: str = "demo"\n',
+    'from __future__ import annotations',
+    'from os import (\n    path,\n    sep,\n)\nvalue = 1\n',
+    'from os import \\\n    path\nvalue = 1\n',
+    '"""Only a docstring."""',
+    '#!/usr/bin/env python\n# coding: utf-8\nvalue = 1\n',
+    '"""Description."""\r\nfrom __future__ import annotations\r\nvalue = 1\r\n',
+    '("Description "\n "continued.")\nfrom __future__ import annotations\nvalue = 1\n',
+    '"""Description."""; from __future__ import annotations\nvalue = 1\n',
+  ];
+  const payload = fixtures.map(source => {
+    const edit = N.importEdit(source, L);
+    assert.ok(edit);
+    const updated = source.slice(0, edit.at) + edit.text + source.slice(edit.at);
+    assert.equal(N.importEdit(updated, L), null, 'repeated insertion does not duplicate imports');
+    if (source.startsWith('#!')) assert.ok(updated.startsWith('#!'), 'shebang stays first');
+    return {source, updated};
+  });
+  const py = `
+import ast, json, sys
+for case in json.loads(sys.argv[1]):
+    compile(case["source"], "before.py", "exec")
+    compile(case["updated"], "after.py", "exec")
+    before, after = ast.parse(case["source"]), ast.parse(case["updated"])
+    assert ast.get_docstring(before) == ast.get_docstring(after)
+    assert len(after.body) == len(before.body) + 1
+    assert ast.dump(ast.Module(body=[stmt for stmt in after.body if not (isinstance(stmt, ast.ImportFrom) and stmt.module == "xscript.android")], type_ignores=[])) == ast.dump(before)
+`;
+  const result = spawnSync(process.env.PYTHON || 'python3', ['-c', py, JSON.stringify(payload)], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(N.importEdit('from xscript.android import (\n    action,\n    node,\n)\n', L), null);
+  assert.notEqual(N.importEdit('def helper():\n    from xscript.android import node\n\nvalue = 1\n', L), null, 'function-local import cannot bind node at module level');
+  assert.notEqual(N.importEdit('"""\nfrom xscript.android import node\n"""\nvalue = 1\n', L), null, 'docstring text does not count as an import');
+});
+
+test('names in expressions after an import do not suppress the generated import', () => {
+  const L = 'from xscript.android import node';
+  const sources = [
+    'from xscript.android import action; choose = lambda: (action, node)\n',
+    'from xscript.android import action; choose = lambda: (node, action)\n',
+    'from xscript.android import action; choose = lambda: [action, node]\n',
+  ];
+  const payload = sources.map(source => {
+    const edit = N.importEdit(source, L);
+    assert.ok(edit, 'the expression does not bind node');
+    const updated = source.slice(0, edit.at) + edit.text + source.slice(edit.at);
+    assert.equal(N.importEdit(updated, L), null);
+    return updated;
+  });
+  const result = spawnSync(process.env.PYTHON || 'python3', ['-c', `
+import json, sys
+from xscript.android import node
+for source in json.loads(sys.argv[1]):
+    env = {}
+    exec(compile(source, "inserted.py", "exec"), env)
+    assert env["node"] is node
+    assert node in env["choose"]()
+`, JSON.stringify(payload)], {encoding:'utf8', env:{...process.env, PYTHONPATH:path.resolve(__dirname, '../../android/python-runtime')}});
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('attrs and the overlay box', () => {

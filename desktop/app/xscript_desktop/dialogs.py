@@ -31,7 +31,7 @@ class DirectoryPicker(QObject):
 
 
 class FileSaver(QObject):
-    """Save dialog for a screenshot. The page never chooses the path (design §5.3: the shell owns the filesystem)."""
+    """Save dialog for shell-owned exports. The page never chooses the path (design §5.3)."""
 
     _ask = Signal(object, str, str, str)
 
@@ -41,15 +41,46 @@ class FileSaver(QObject):
         self._ask.connect(self._show, Qt.ConnectionType.QueuedConnection)
 
     def _show(self, fut: concurrent.futures.Future, title: str, name: str, filt: str) -> None:
+        if fut.done():
+            return
         try:
             path, _selected = QFileDialog.getSaveFileName(self._parent, title, name, filt)
-            fut.set_result(path or None)
+            if not fut.done():
+                fut.set_result(path or None)
         except Exception as e:  # pragma: no cover - Qt failure
-            fut.set_exception(e)
+            if not fut.done():
+                fut.set_exception(e)
 
     async def save(self, title: str = "保存截图", name: str = "xscript-screen.png", filt: str = "PNG (*.png)") -> str | None:
         fut: concurrent.futures.Future = concurrent.futures.Future()
         self._ask.emit(fut, title, name, filt)
+        return await asyncio.wrap_future(fut)
+
+
+class FileOpener(QObject):
+    """Open a shell-selected file; the web page never supplies a filesystem path."""
+
+    _ask = Signal(object, str, str)
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._parent = parent
+        self._ask.connect(self._show, Qt.ConnectionType.QueuedConnection)
+
+    def _show(self, fut: concurrent.futures.Future, title: str, filt: str) -> None:
+        if fut.done():
+            return
+        try:
+            path, _selected = QFileDialog.getOpenFileName(self._parent, title, "", filt)
+            if not fut.done():
+                fut.set_result(path or None)
+        except Exception as e:  # pragma: no cover - Qt failure
+            if not fut.done():
+                fut.set_exception(e)
+
+    async def open(self, title: str = "打开节点快照", filt: str = "XScript nodes (*.xscript-nodes.json)") -> str | None:
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        self._ask.emit(fut, title, filt)
         return await asyncio.wrap_future(fut)
 
 

@@ -25,6 +25,47 @@ object AppOpsModel {
             .put("sha256", sha256).put("size", size).put("notes", notes).toString()
     }
 
+    /** The policy represented by an open update dialog, including its effective blocking state. */
+    data class UpdatePrompt(
+        val force: Boolean,
+        val latestCode: Int,
+        val latestName: String,
+        val minCode: Int,
+        val url: String,
+        val sha256: String,
+        val size: Long,
+        val notes: String,
+    )
+
+    enum class PromptAction { KEEP_UPDATE, SHOW_UPDATE, SHOW_NOTICES, NONE }
+    data class PromptDecision(val action: PromptAction, val update: UpdatePrompt? = null)
+
+    fun updatePrompt(u: Update, force: Boolean): UpdatePrompt = UpdatePrompt(
+        force, u.latestCode, u.latestName, u.minCode, u.url, u.sha256, u.size, u.notes,
+    )
+
+    /** Reconcile an already visible policy before choosing a new prompt after a server check. */
+    fun promptAfterCheck(
+        shown: UpdatePrompt?,
+        u: Update?,
+        installedCode: Long,
+        server: String,
+        dismissedCode: Int,
+        unseenNotices: Boolean,
+    ): PromptDecision {
+        val forced = mustUpdate(u, installedCode, server)
+        val next = u?.takeIf { forced || offerUpdate(it, installedCode, server) }?.let { updatePrompt(it, forced) }
+        // A valid dialog stays open even if it was opened manually after "稍后". A changed
+        // policy replaces it so a withdrawn minimum cannot leave a non-cancelable dialog.
+        if (shown != null && next != null) {
+            return PromptDecision(if (shown == next) PromptAction.KEEP_UPDATE else PromptAction.SHOW_UPDATE, next)
+        }
+        if (next?.force == true) return PromptDecision(PromptAction.SHOW_UPDATE, next)
+        if (unseenNotices) return PromptDecision(PromptAction.SHOW_NOTICES)
+        if (next != null && dismissedCode != next.latestCode) return PromptDecision(PromptAction.SHOW_UPDATE, next)
+        return PromptDecision(PromptAction.NONE)
+    }
+
     /** At most 5 notices; entries without a title are dropped. Throws on malformed JSON. */
     fun parseNotices(json: String): List<Notice> {
         val arr = JSONObject(json).optJSONArray("items") ?: return emptyList()

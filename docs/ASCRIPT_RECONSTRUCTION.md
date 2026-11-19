@@ -14,13 +14,15 @@ http://<手机地址>:9860/tools/ui/editor.html
 
 也支持已观察到的 AScript 页面地址 `/website/src/editor.html`，但页面内部使用 XScript 现有 `/projects/*` 和 `/logs` 接口，不承诺兼容原厂 `/api/*` 响应格式。
 
-功能包括工程创建、文件列表、新建/删除文件、编辑多文件、保存、保存后运行、停止、ZIP 导出和按游标读取运行日志。支持 Ctrl/Cmd+S、F6、Shift+F6 与 Tab 缩进。切换文件或工程保留当前页面内的草稿；关闭或离开页面时提示未保存内容，刷新后不恢复草稿。
+功能包括工程创建、文件列表、新建/删除文件、编辑多文件、保存、保存后运行、停止、ZIP 导出和按游标读取运行日志。支持 Ctrl/Cmd+S、F6、Shift+F6 与 Tab 缩进。切换文件或工程保留当前页面内的草稿；关闭或离开页面时提示未保存内容。2026-11-11 主目录已纳入本机草稿：编辑停止 750ms 后备份到当前浏览器 IndexedDB，刷新后可从工具栏“本机草稿”预览、显式确认恢复；恢复前先保留当前稿，只更新编辑器，仍需手动保存。
+
+草稿按浏览器 origin、实际设备 ID、应用 ID、工程和路径隔离，每次页面加载独立保留最新稿；身份缺失时不自动备份，身份变化后暂停本页备份和恢复。总限额 100 条 / 16MiB，单条内容及基线合计 1MiB，失败明确提示，不静默清理旧记录。清除浏览器数据会删除草稿，立即强杀浏览器前最后一笔不保证写入；重要内容可导出 JSON，本轮不提供自动导入。详见 [FEATURE-019](features/FEATURE-019-webide-drafts.md)，尚无包含此功能的新 APK。
 
 保存失败阻止启动；保存期间继续输入会保留未保存标记并阻止此次启动。二进制文件只读，不能作为文本覆盖；工程入口不允许通过页面删除。
 
-这是离线可用的文本编辑器，不依赖 CDN，没有 Monaco 语法服务、自动补全或远程文件变更冲突检测。2026-10-14 已补齐基本 DAP 断点、单步、栈和变量查看，见 `docs/DEBUGGING.md`。运行/停止与日志使用项目现有设备实现。服务访问方式和权限条件沿用现有开发工具。
+这是离线可用的文本编辑器，不依赖 CDN，使用仓库本地 Python 高亮、补全和检查，没有 Monaco 语法服务。草稿恢复会核对设备当前内容、备份版本与编辑稿，过期确认拒绝；普通保存不提供跨客户端事务锁。2026-10-14 已补齐基本 DAP 断点、单步、栈和变量查看，见 `docs/DEBUGGING.md`。运行/停止与日志使用项目现有设备实现。服务访问方式和权限条件沿用现有开发工具。
 
-代码：`android/app/src/main/assets/tools/editor{,-model}.js`、`editor.html`、`editor.css`。Android ToolsRouter 与本地 mock 均添加了 editor 页面别名。
+代码：`android/app/src/main/assets/tools/editor{,-model}.js`、`editor-drafts.js`、`editor-drafts-ui.js`、`editor.html`、`editor.css`。Android ToolsRouter 与本地 mock 均添加了 editor 页面别名。
 
 ## GP 图色流水线
 

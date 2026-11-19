@@ -51,6 +51,87 @@
     return slots.filter(Boolean).map(slotString).join("|");
   }
 
+  /** Session-only colour history. Search parameters and recognition results are never restored. */
+  function editHistory(read, write) {
+    let current = JSON.stringify(read()), before = [], after = [];
+    return {
+      reset() { current = JSON.stringify(read()); before = []; after = []; },
+      sync() { current = JSON.stringify(read()); },
+      record() {
+        const next = JSON.stringify(read());
+        if (next === current) return;
+        before.push(current);
+        if (before.length > 20) before.shift();
+        current = next;
+        after = [];
+      },
+      undo() {
+        if (!before.length) return false;
+        after.push(current); current = before.pop(); write(JSON.parse(current)); return true;
+      },
+      redo() {
+        if (!after.length) return false;
+        before.push(current); current = after.pop(); write(JSON.parse(current)); return true;
+      },
+      get canUndo() { return !!before.length; },
+      get canRedo() { return !!after.length; },
+    };
+  }
+
+  function editHistoryHtml() {
+    return '<div class="color-edit-history" role="group" aria-label="颜色编辑历史">' +
+      '<button type="button" data-a="undo-edit" aria-label="撤销上一次颜色编辑">' + XS.icon("undo") + ' 撤销</button>' +
+      '<button type="button" data-a="redo-edit" aria-label="重做颜色编辑">' + XS.icon("undo") + ' 重做</button>' +
+      '<span title="恢复颜色点或比色组，保留当前搜索参数。切图、切换工具或重开资产后清空历史。">当前截图 · 最多20步</span></div>';
+  }
+
+  function renderEditHistory(plugin, history) {
+    if (!plugin.host || typeof plugin.q !== "function") return;
+    const undo = plugin.q('[data-a="undo-edit"]'), redo = plugin.q('[data-a="redo-edit"]');
+    if (!undo || !redo) return;
+    undo.disabled = !history.canUndo; redo.disabled = !history.canRedo;
+    undo.onclick = () => plugin.undoEdit(); redo.onclick = () => plugin.redoEdit();
+  }
+
+  function historyMethods(history) {
+    return {
+      undoEdit() { if (history.undo()) this.changed(); },
+      redoEdit() { if (history.redo()) this.changed(); },
+    };
+  }
+
+  /** Calibration owns only the current group's colours and per-point tolerances. */
+  function calibrationAdapter(persisted, getSlots, getGroup) {
+    let revision = 0;
+    const signature = () => JSON.stringify([revision, persisted.saveState()]);
+    const state = () => ({ slots: JSON.parse(JSON.stringify(getSlots())), group: getGroup(), signature: signature() });
+    return {
+      invalidate() { revision++; },
+      methods: {
+        calibrationState: state,
+        applyCalibration(expectedSignature, updates) {
+          if (typeof expectedSignature !== "string" || expectedSignature !== signature()) throw new Error("颜色配置或截图已变化，请重新预览校准");
+          if (!Array.isArray(updates) || !updates.length || updates.length > SLOTS) throw new Error("请选择要应用的颜色槽位");
+          const slots = getSlots(), indexes = new Set();
+          const changes = Array.from(updates, (item) => {
+            if (!item || !Number.isInteger(item.index) || item.index < 0 || item.index >= SLOTS || indexes.has(item.index) || !slots[item.index]) {
+              throw new Error("校准槽位无效、重复或为空");
+            }
+            if (typeof item.color !== "string" || !/^#[0-9a-f]{6}$/i.test(item.color) ||
+              !(item.diff === null || typeof item.diff === "string" && /^#[0-9a-f]{6}$/i.test(item.diff))) {
+              throw new Error("校准颜色和偏色必须为 #RRGGBB，偏色也可为空");
+            }
+            indexes.add(item.index);
+            return { index: item.index, slot: { ...slots[item.index], color: item.color.toUpperCase(), diff: item.diff === null ? null : item.diff.toUpperCase() } };
+          });
+          changes.forEach((item) => { slots[item.index] = item.slot; });
+          this.changed();
+          return state();
+        },
+      },
+    };
+  }
+
   function fillNext(slots, pt) {
     const i = slots.findIndex((s) => !s);
     if (i < 0) {
@@ -79,8 +160,9 @@
    * Render the 9 slot rows. `status(i)` may return {cls: "pass"|"fail", note} after a test.
    * Hover highlights the point on the image; click copies it.
    */
-  function renderSlots(box, slots, host, { onChange, status }) {
+  function renderSlots(box, slots, host, { onChange, status, currentSignature, anchor = false }) {
     box.innerHTML = "";
+    const first = slots.findIndex(Boolean);
     for (let i = 0; i < SLOTS; i++) {
       const s = slots[i];
       const row = document.createElement("div");
@@ -98,35 +180,73 @@
       row.innerHTML =
         '<span class="k">' + (i + 1) + '</span><span class="swatch"></span><span class="hex"></span><span class="pos"></span>' +
         '<span class="dif"></span><span class="note"></span><span class="act">' +
+        '<button type="button" class="icon-btn sm" data-a="edit" title="编辑坐标并重新取色">' + XS.icon("pencil") + "</button>" +
+        (anchor ? '<button type="button" class="icon-btn sm" data-a="anchor" title="设为基准点"' + (i === first ? ' disabled' : '') + '>' + XS.icon("crosshair") + "</button>" : "") +
         '<button type="button" class="icon-btn sm" data-a="diff" title="设置偏色">' + XS.icon("sliders") + "</button>" +
-        '<button type="button" class="icon-btn sm danger" data-a="del" title="删除">' + XS.icon("x") + "</button></span>";
+        '<button type="button" class="icon-btn sm danger" data-a="del" title="删除">' + XS.icon("x") + "</button></span>" +
+        (anchor ? '<span class="point-label"></span>' : "");
       row.querySelector(".swatch").style.background = s.color;
       row.querySelector(".hex").textContent = s.color;
       row.querySelector(".pos").textContent = s.x + ", " + s.y;
       row.querySelector(".dif").textContent = s.diff ? "-" + s.diff : "";
+      if (anchor) {
+        const base = slots[first];
+        row.querySelector(".point-label").textContent = i === first ? "基准点 · 查找结果返回此点坐标" :
+          "相对基准 (" + (s.x - base.x) + ", " + (s.y - base.y) + ")";
+        row.querySelector('[data-a="anchor"]').setAttribute("aria-label", "将第 " + (i + 1) + " 个颜色设为基准点");
+      }
       if (st && st.note) {
         const n = row.querySelector(".note");
         n.textContent = st.note;
         n.className = "note " + (st.cls === "fail" ? "bad" : "ok");
       }
       row.querySelector('[data-a="diff"]').setAttribute("aria-label", "设置第 " + (i + 1) + " 个颜色的偏色");
+      row.querySelector('[data-a="edit"]').setAttribute("aria-label", "编辑第 " + (i + 1) + " 个采样点坐标");
       row.querySelector('[data-a="del"]').setAttribute("aria-label", "删除第 " + (i + 1) + " 个颜色");
       row.addEventListener("pointerenter", () => host.flash({ x: s.x, y: s.y }, { center: false, hold: true }));
       row.addEventListener("pointerleave", () => host.flash(null));
       row.addEventListener("click", async (e) => {
         const a = e.target.closest("[data-a]");
         if (!a) return XS.copy(slotString(s));
+        if (a.dataset.a === "anchor") {
+          if (i === first || !anchor) return;
+          [slots[first], slots[i]] = [slots[i], slots[first]];
+          onChange();
+          return;
+        }
         if (a.dataset.a === "del") {
           slots[i] = null;
           host.flash(null);
           onChange();
           return;
         }
+        const signature = currentSignature();
+        if (a.dataset.a === "edit") {
+          const tab = host.tab;
+          if (!tab?.px) return XS.toast("先打开一张来源截图，再编辑采样点", "bad");
+          const value = await XS.prompt("编辑采样点 " + (i + 1), s.x + ", " + s.y, {
+            body: "输入原图整数坐标 x,y。将从当前冻结图片重新取色，保留该点偏色；不会移动其它点或访问设备。",
+            placeholder: "100, 200",
+          });
+          if (value === null) return;
+          if (host.tab !== tab || currentSignature() !== signature) return XS.toast("截图或颜色配置已变化，请重新编辑", "bad");
+          const match = String(value).trim().match(/^(\d+)\s*[,，]\s*(\d+)$/);
+          const x = match ? Number(match[1]) : NaN, y = match ? Number(match[2]) : NaN;
+          if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x >= tab.px.width || y >= tab.px.height) {
+            return XS.toast("请输入图片范围内的非负整数坐标 x,y", "bad");
+          }
+          const rgba = tab.px.ctx.getImageData(x, y, 1, 1).data;
+          if (rgba[3] !== 255) return XS.toast("采样点透明或半透明，请选择不透明像素", "bad");
+          slots[i] = { ...s, x, y, color: XS.hex(rgba[0], rgba[1], rgba[2]) };
+          onChange();
+          host.flash({ x, y });
+          return;
+        }
         const v = await XS.prompt("偏色（第 " + (i + 1) + " 个颜色 " + s.color + "）", s.diff || "#101010", {
           body: "每个通道允许的差值，如 #101010。输入两种颜色（#A,#B）会自动计算差值；留空则使用相似度。",
           placeholder: "#101010",
         });
-        if (v === null) return;
+        if (v === null || currentSignature() !== signature) return;
         const d = parseDiff(v);
         if (d === undefined) return XS.toast("偏色格式不对，应为 #RRGGBB", "bad");
         s.diff = d;
@@ -145,9 +265,10 @@
       "</div></div>";
   }
 
-  async function pasteSlots(slots) {
+  async function pasteSlots(slots, currentSignature) {
+    const signature = currentSignature();
     const text = await XS.prompt("粘贴多点颜色特征串", "", { body: "格式：x,y,#RRGGBB[-#偏色]|x,y,#RRGGBB|…（最多 9 个点）", placeholder: "100,200,#FF0000|110,200,#FFFFFF" });
-    if (!text) return false;
+    if (!text || currentSignature() !== signature) return false;
     const list = parseColorString(text);
     if (!list) {
       XS.toast("特征串格式不对", "bad");
@@ -183,7 +304,7 @@
     });
   }
 
-  const fmt = (v) => String(Math.round(v * 1000) / 1000);
+  const fmt = (v) => String(v);
 
   // ------------------------------------------------------------ 多点找色
 
@@ -198,23 +319,34 @@
   };
 
   const fcPersist = persist(fc, ["slots", "rect", "diff", "ori", "space", "all"]);
+  const fcCalibration = calibrationAdapter(fcPersist, () => fc.slots, () => null);
+  const fcHistory = editHistory(() => fc.slots, (slots) => { fc.slots = slots; });
+  let findGeneration = 0;
 
   PLUGINS.push({
     id: "FindColors",
     name: "多点找色",
     icon: "palette",
     saveState: fcPersist.saveState,
+    ...fcCalibration.methods,
+    ...historyMethods(fcHistory),
     loadState(s) {
+      fcCalibration.invalidate();
+      ++findGeneration;
       fcPersist.loadState(s);
       fc.slots = validSlots(fc.slots);
+      fcHistory.reset();
+      fc.results = null;
+      if (this.host && typeof this.q === "function") { this.renderResults(); renderEditHistory(this, fcHistory); }
     },
 
     mount(panel, host) {
       const ui = host.ui;
       this.host = host;
+      fcHistory.reset();
       panel.innerHTML =
         '<div class="plug-view"><section class="p-left">' +
-        '<div data-part="slots-head"></div><div class="slots" data-part="slots"></div>' +
+        '<div data-part="slots-head"></div>' + editHistoryHtml() + '<div class="slots" data-part="slots"></div>' +
         '<div class="cfg">' +
         '<div data-part="rect"></div>' +
         ui.row("颜色相似度", '<input type="range" min="0.5" max="1" step="0.01" id="fc-diff"><span class="val" id="fc-diff-v"></span>', "fc-diff") +
@@ -228,7 +360,7 @@
         '</section><section class="p-right" data-part="code"></section></div>';
 
       const q = (s) => panel.querySelector(s);
-      const rectRow = ui.rectRow(panel, fc, "rect", () => code.update(), "fc-rect");
+      const rectRow = ui.rectRow(panel, fc, "rect", () => this.settingsChanged(), "fc-rect");
       q('[data-part="rect"]').outerHTML = rectRow.html;
       this.rectCtl = rectRow.bind();
 
@@ -238,21 +370,21 @@
       diff.oninput = () => {
         fc.diff = ui.num(diff.value, 0.5, 1, 0.98);
         q("#fc-diff-v").textContent = fmt(fc.diff);
-        code.update();
+        this.settingsChanged();
       };
       q("#fc-ori").onchange = (e) => {
         fc.ori = Number(e.target.value);
-        code.update();
+        this.settingsChanged();
       };
       const space = q("#fc-space");
       space.value = fc.space;
       space.oninput = () => {
         fc.space = Math.round(ui.num(space.value, 0, 500, 5));
-        code.update();
+        this.settingsChanged();
       };
       q("#fc-all").onchange = (e) => {
         fc.all = e.target.value === "1";
-        code.update();
+        this.settingsChanged();
       };
       q('[data-a="test"]').onclick = (e) => ui.run(e.currentTarget, () => this.test());
       q('[data-a="clear-res"]').onclick = () => this.clearResults();
@@ -264,7 +396,16 @@
       this.renderResults();
     },
 
+    settingsChanged() {
+      fcCalibration.invalidate();
+      this.clearResults();
+      this.codeCtl.update();
+    },
+
     unmount() {
+      fcCalibration.invalidate();
+      ++findGeneration;
+      fcHistory.reset();
       this.host = null;
     },
 
@@ -272,6 +413,7 @@
       const host = this.host;
       if (!host) return;
       const q = this.q;
+      renderEditHistory(this, fcHistory);
       const n = fc.slots.filter(Boolean).length;
       q('[data-part="slots-head"]').innerHTML = slotsHeader("颜色列表", n);
       const head = q('[data-part="slots-head"]');
@@ -284,13 +426,17 @@
         if (s) XS.copy(s);
         else XS.toast("还没有颜色");
       };
-      head.querySelector('[data-a="paste"]').onclick = async () => (await pasteSlots(fc.slots)) && this.changed();
-      renderSlots(q('[data-part="slots"]'), fc.slots, host, { onChange: () => this.changed() });
+      const currentSignature = () => this.calibrationState().signature;
+      head.querySelector('[data-a="paste"]').onclick = async () => (await pasteSlots(fc.slots, currentSignature)) && this.changed();
+      renderSlots(q('[data-part="slots"]'), fc.slots, host, { onChange: () => this.changed(), currentSignature, anchor: true });
       this.codeCtl.update();
       host.redraw();
     },
 
     changed() {
+      fcHistory.record();
+      fcCalibration.invalidate();
+      ++findGeneration;
       fc.results = null;
       this.renderResults();
       this.render();
@@ -315,18 +461,32 @@
     async test() {
       const colors = colorString(fc.slots);
       if (!colors) throw new Error("先在截图上单击或按 1-9 取色");
-      const out = await this.host.vision({
-        op: "find_colors", colors, rect: fc.rect, sim: fc.diff, ori: fc.ori, space: fc.space, max_num: fc.all ? 100 : 1,
-      });
-      fc.results = { points: out.points, truncated: out.truncated, ms: out.ms };
+      const host = this.host, tab = host.tab, settings = this.saveState();
+      const signature = this.calibrationState().signature, generation = ++findGeneration;
+      fc.results = null;
+      this.renderResults();
+      const out = await host.vision({
+        op: "find_colors", colors, rect: settings.rect, sim: settings.diff, ori: settings.ori, space: settings.space, max_num: settings.all ? 100 : 1,
+      }, tab);
+      if (generation !== findGeneration || this.host !== host || host.tab !== tab || this.calibrationState().signature !== signature) return;
+      fc.results = { points: out.points, truncated: settings.all && out.truncated, ms: out.ms };
       this.renderResults();
       this.host.redraw();
       if (out.points.length) this.host.flash({ x: out.points[0][0], y: out.points[0][1] });
     },
 
     clearResults() {
+      ++findGeneration;
       fc.results = null;
       this.renderResults();
+      this.host?.redraw();
+    },
+
+    onTab() {
+      fcHistory.reset();
+      fcCalibration.invalidate();
+      this.clearResults();
+      renderEditHistory(this, fcHistory);
     },
 
     onPick(pt) {
@@ -340,7 +500,11 @@
     },
 
     onRect(r) {
+      fcCalibration.invalidate();
+      ++findGeneration;
       fc.rect = r ? r.slice() : null;
+      fc.results = null;
+      if (this.host) this.renderResults();
       if (this.rectCtl) this.rectCtl.show();
       if (this.codeCtl) this.codeCtl.update();
     },
@@ -394,25 +558,36 @@
   };
 
   const ccPersist = persist(cc, ["groups", "active", "diff", "sim"]);
+  const ccCalibration = calibrationAdapter(ccPersist, () => cc.groups[cc.active], () => cc.active);
+  const ccHistory = editHistory(() => ({ groups: cc.groups, active: cc.active }), (state) => { cc.groups = state.groups; cc.active = state.active; });
+  let compareGeneration = 0;
 
   PLUGINS.push({
     id: "CompareColors",
     name: "多点比色",
     icon: "compare",
     saveState: ccPersist.saveState,
+    ...ccCalibration.methods,
+    ...historyMethods(ccHistory),
     loadState(s) {
+      ccCalibration.invalidate();
+      ++compareGeneration;
       ccPersist.loadState(s);
       cc.groups = (Array.isArray(cc.groups) && cc.groups.length ? cc.groups.slice(0, 9) : [null]).map(validSlots);
       cc.active = Math.min(Math.max(0, cc.active | 0), cc.groups.length - 1);
+      ccHistory.reset();
+      cc.results = null;
+      if (this.host && typeof this.q === "function") { this.renderResults(); renderEditHistory(this, ccHistory); }
     },
 
     mount(panel, host) {
       const ui = host.ui;
       this.host = host;
+      ccHistory.reset();
       panel.innerHTML =
         '<div class="plug-view"><section class="p-left">' +
         '<div class="group-tabs" data-part="groups" role="tablist" aria-label="颜色组"></div>' +
-        '<div data-part="slots-head"></div><div class="slots" data-part="slots"></div>' +
+        '<div data-part="slots-head"></div>' + editHistoryHtml() + '<div class="slots" data-part="slots"></div>' +
         '<div class="cfg">' +
         ui.row("颜色相似度", '<input type="range" min="0.5" max="1" step="0.01" id="cc-diff"><span class="val" id="cc-diff-v"></span>', "cc-diff") +
         ui.row("数量相似度", '<input type="range" min="0.1" max="1" step="0.05" id="cc-sim"><span class="val" id="cc-sim-v"></span>', "cc-sim") +
@@ -430,7 +605,7 @@
         el.oninput = () => {
           cc[key] = ui.num(el.value, min, max, def);
           q("#" + id + "-v").textContent = fmt(cc[key]);
-          this.codeCtl.update();
+          this.settingsChanged();
         };
       };
       this.codeCtl = ui.code(q('[data-part="code"]'), (style) => this.code(style));
@@ -441,7 +616,15 @@
       this.render();
     },
 
+    settingsChanged() {
+      ccCalibration.invalidate();
+      this.clearResults();
+    },
+
     unmount() {
+      ccCalibration.invalidate();
+      ++compareGeneration;
+      ccHistory.reset();
       this.host = null;
     },
 
@@ -453,6 +636,7 @@
       const host = this.host;
       if (!host) return;
       const q = this.q;
+      renderEditHistory(this, ccHistory);
       this.renderGroups();
       const head = q('[data-part="slots-head"]');
       head.innerHTML = slotsHeader("颜色列表 · 组 " + (cc.active + 1), this.slots.filter(Boolean).length);
@@ -465,10 +649,12 @@
         if (s) XS.copy(s);
         else XS.toast("还没有颜色");
       };
-      head.querySelector('[data-a="paste"]').onclick = async () => (await pasteSlots(this.slots)) && this.changed();
+      const currentSignature = () => this.calibrationState().signature;
+      head.querySelector('[data-a="paste"]').onclick = async () => (await pasteSlots(this.slots, currentSignature)) && this.changed();
       const res = cc.results && cc.results[cc.active];
       renderSlots(q('[data-part="slots"]'), this.slots, host, {
         onChange: () => this.changed(),
+        currentSignature,
         status: (i) => {
           if (!res) return null;
           const s = this.slots[i];
@@ -495,11 +681,14 @@
         t.innerHTML = (r ? '<span class="dot ' + (r.match ? "ok" : "bad") + '"></span>' : "") + "<span>组 " + (i + 1) + "</span>" +
           (cc.groups.length > 1 ? '<span class="x" data-a="del" role="button" aria-label="删除组 ' + (i + 1) + '">' + XS.icon("x") + "</span>" : "");
         t.onclick = (e) => {
+          ccCalibration.invalidate();
+          ++compareGeneration;
           if (e.target.closest('[data-a="del"]')) {
             cc.groups.splice(i, 1);
             cc.active = Math.min(cc.active, cc.groups.length - 1);
-            cc.results = null;
-          } else cc.active = i;
+            this.changed();
+            return;
+          } else { cc.active = i; ccHistory.sync(); }
           this.render();
         };
         box.appendChild(t);
@@ -512,16 +701,20 @@
         add.setAttribute("aria-label", "添加颜色组");
         add.innerHTML = XS.icon("plus");
         add.onclick = () => {
+          ccCalibration.invalidate();
+          ++compareGeneration;
           cc.groups.push(new Array(SLOTS).fill(null));
           cc.active = cc.groups.length - 1;
-          cc.results = null;
-          this.render();
+          this.changed();
         };
         box.appendChild(add);
       }
     },
 
     changed() {
+      ccHistory.record();
+      ccCalibration.invalidate();
+      ++compareGeneration;
       cc.results = null;
       this.render();
     },
@@ -571,6 +764,11 @@
     async test() {
       const strs = cc.groups.map(colorString);
       if (!strs.some(Boolean)) throw new Error("先在截图上单击或按 1-9 取色");
+      const host = this.host, tab = host.tab, settings = this.saveState();
+      const signature = this.calibrationState().signature, generation = ++compareGeneration;
+      const current = () => generation === compareGeneration && this.host === host && host.tab === tab && this.calibrationState().signature === signature;
+      cc.results = null;
+      this.renderResults();
       const results = [];
       let ms = 0;
       for (const colors of strs) {
@@ -578,7 +776,8 @@
           results.push(null);
           continue;
         }
-        const out = await this.host.vision({ op: "compare_colors", colors, sim: cc.diff, count_sim: cc.sim });
+        const out = await host.vision({ op: "compare_colors", colors, sim: settings.diff, count_sim: settings.sim }, tab);
+        if (!current()) return;
         ms += out.ms;
         results.push(out);
       }
@@ -588,13 +787,18 @@
     },
 
     clearResults() {
+      ++compareGeneration;
       cc.results = null;
       if (this.host) this.render();
     },
 
     onTab() {
+      ccHistory.reset();
+      ccCalibration.invalidate();
+      ++compareGeneration;
       // Results belong to the frame they ran on.
       if (cc.results) this.clearResults();
+      renderEditHistory(this, ccHistory);
     },
 
     onPick(pt) {
@@ -623,23 +827,26 @@
     },
 
     code(style) {
-      const strs = cc.groups.map(colorString).filter(Boolean);
-      const list = strs.length ? strs : ["x,y,#RRGGBB|x,y,#RRGGBB"];
+      const strs = cc.groups.map(colorString);
+      const list = strs.some(Boolean) ? strs : ["x,y,#RRGGBB|x,y,#RRGGBB"];
       const multi = list.length > 1;
       const simArg = cc.sim !== 1 ? ", sim=" + fmt(cc.sim) : "";
       if (style === "xscript") {
         const lib = cc.sim !== 1 ? "image" : "screen";
-        const call = (c) => lib + ".compare_colors(" + c + ", sim=" + fmt(cc.diff) + (cc.sim !== 1 ? ", count_sim=" + fmt(cc.sim) : "") + ")";
+        const call = (c, frozen = false) => lib + ".compare_colors(" + c + ", sim=" + fmt(cc.diff) + (cc.sim !== 1 ? ", count_sim=" + fmt(cc.sim) : "") + (frozen ? ", image=source" : "") + ")";
         let s = "from xscript.android import " + lib + "\n\n";
         if (!multi) return s + "ok = " + call(JSON.stringify(list[0])) + "\nprint(ok)";
+        s += (lib === "screen" ? "from xscript.android import image\n" : "") + "source = image.capture_bgr()\nif source is None:\n    raise RuntimeError(\"截图不可用\")\n";
         s += "groups = [\n" + list.map((c) => "    " + JSON.stringify(c) + ",\n").join("") + "]\n";
         s += "# 第一个匹配的组号，没有匹配为 -1\n";
-        s += "res = next((i for i, c in enumerate(groups) if " + call("c") + "), -1)\nprint(res)";
+        s += "res = next((i for i, c in enumerate(groups) if c and " + call("c", true) + "), -1)\nprint(res)";
         return s;
       }
       let s = "from ascript.android.screen import CompareColors\n\n";
       if (!multi) return s + "res = CompareColors.compare(" + JSON.stringify(list[0]) + ", diff=" + fmt(cc.diff) + simArg + ")\nprint(res)";
-      s += "res = CompareColors.compare_multi([\n" + list.map((c) => "    " + JSON.stringify(c) + ",\n").join("") + "], diff=" + fmt(cc.diff) + simArg + ")\n";
+      s += "from ascript.android import screen\nsource = screen.capture()\nif source is None:\n    raise RuntimeError(\"截图不可用\")\n";
+      s += "groups = [\n" + list.map((c) => "    " + JSON.stringify(c) + ",\n").join("") + "]\n";
+      s += "res = next((i for i, c in enumerate(groups) if c and CompareColors.compare(c, diff=" + fmt(cc.diff) + simArg + ", image=source)), -1)\n";
       return s + "print(res)  # 第一个匹配的组号，没有匹配为 -1";
     },
   });

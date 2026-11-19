@@ -10,7 +10,7 @@ import shutil
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -20,7 +20,7 @@ from .. import scripts as store
 from ..audit import get_settings
 from ..deps import Principal, ctx, db_session, operator, record, viewer
 from ..models import Script, ScriptVersion
-from .scripts import VERSION_RE, store_version
+from .scripts import VERSION_RE, store_version, warm_oss
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -106,7 +106,7 @@ def source(script_id: int, version_id: int, request: Request, p: Principal = Dep
 
 
 @router.post("/save")
-async def save(body: SaveIn, request: Request, p: Principal = Depends(operator)):
+async def save(body: SaveIn, request: Request, background: BackgroundTasks, p: Principal = Depends(operator)):
     """Save generated code as the next version of a 小程序 (other files copied from base_version_id)."""
     c = ctx(request)
     syntax = aiwriter.check_syntax(body.code)
@@ -142,4 +142,7 @@ async def save(body: SaveIn, request: Request, p: Principal = Depends(operator))
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    return await run_in_threadpool(_run)
+    result = await run_in_threadpool(_run)
+    if body.publish:
+        background.add_task(warm_oss, c, body.script_id, result["id"])
+    return result

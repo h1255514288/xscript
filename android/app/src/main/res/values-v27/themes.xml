@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Xscript" parent="Base.Theme.Xscript">
+        <item name="android:navigationBarColor">@color/xscript_bg</item>
+        <item name="android:windowLightNavigationBar">@bool/xscript_light_bars</item>
+    </style>
+</resources>

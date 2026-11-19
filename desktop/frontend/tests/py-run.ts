@@ -1,5 +1,6 @@
-// Not a test file: runs generated flow Python against a stub xscript.android (python3 on PATH).
+// Not a test file: runs generated flow Python against a stub xscript.android.
 import { execFileSync } from "node:child_process";
+import { pythonCommand } from "./python";
 
 // Runs generated Python against a stub `xscript.android`: `screen` lists the texts/ids that node.find can see.
 const HARNESS = `
@@ -27,7 +28,7 @@ exec(compile(sys.stdin.read(), "flow.py", "exec"), {"__name__": "__main__"})
 `;
 
 export function runFlowPython(python: string, screen: string[] = []): string[] {
-  const out = execFileSync("python3", ["-c", HARNESS, JSON.stringify(screen)], { input: python, encoding: "utf8", timeout: 10000 });
-  return out.split("\n").filter(Boolean);
+  const out = execFileSync(pythonCommand, ["-c", HARNESS, JSON.stringify(screen)], { input: python, encoding: "utf8", timeout: 10000 });
+  return out.split(/\r?\n/).filter(Boolean);
 }
 

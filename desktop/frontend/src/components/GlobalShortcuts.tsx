@@ -297,6 +297,7 @@ export function useGlobalShortcuts(page: ShellPage, setPage: (page: ShellPage) =
       { id: "projects", label: t.nav.projects, keywords: "projects 工程", shortcut: formatChord(navChord(3)), run: go("projects") },
       { id: "wall", label: t.nav.wall, keywords: "wall 墙 thumbnails 设备墙", shortcut: formatChord(navChord(4)), run: go("wall") },
       { id: "flows", label: t.nav.flows, keywords: "flows 流程", shortcut: formatChord(navChord(5)), run: go("flows") },
+      { id: "snapshots", label: t.nav.snapshots, keywords: "nodes snapshot offline 节点 快照 离线", shortcut: formatChord(navChord(7)), run: go("snapshots") },
       {
         id: "refresh",
         label: t.shortcuts.refreshAdb,

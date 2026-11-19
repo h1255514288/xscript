@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -30,6 +31,7 @@ import {
   SyncOutlined,
 } from "@ant-design/icons";
 import { api, type PackJob, type Script, type ScriptVersion } from "../../api";
+import "./PackForm.css";
 
 export interface PackInfo {
   available: boolean;
@@ -38,6 +40,23 @@ export interface PackInfo {
   public_url: string;
   /** local: built on this server; remote: claimed by 打包机. */
   mode?: "local" | "remote";
+  /** Runtime delivery policy; a configured provider has not necessarily passed a connection test. */
+  hot_update?: {
+    delivery: "local" | "oss" | "cdn";
+    oss_enabled: boolean;
+    oss_configured: boolean;
+    fallback: "local";
+  };
+}
+
+function deliveryDescription(info?: PackInfo): string {
+  const delivery = info?.hot_update;
+  if (!delivery) return "分发策略由后台决定，当前未提供存储状态";
+  if (delivery.delivery === "cdn") return "优先 CDN / 自定义域名，失败后回退后台本地下载";
+  if (delivery.delivery === "oss") return "优先 OSS 签名下载，失败后回退后台本地下载";
+  return delivery.oss_enabled && !delivery.oss_configured
+    ? "OSS 配置不完整，使用后台本地下载"
+    : "使用后台本地下载";
 }
 
 /** Selectable tile for an on/off build feature (used as a Form.Item child with valuePropName="checked"). */
@@ -113,8 +132,22 @@ export function PackForm({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [form] = Form.useForm();
+  const [step, setStep] = useState(0);
+  const [validating, setValidating] = useState(false);
+  const [review, setReview] = useState<{
+    options: Record<string, unknown>;
+    project?: File;
+    icon?: File;
+    source: string;
+    publicUrl: string;
+    mode?: "local" | "remote";
+    update?: { channel: string; code: number; current: boolean; delivery: string };
+  }>();
+  const submitting = useRef(false);
+  const advancing = useRef(false);
   const [project, setProject] = useState<UploadFile[]>([]);
   const customAppName = useRef(false);
+  const initializedFeatures = useRef(false);
   const [icon, setIcon] = useState<File | null>(null);
   const iconUrl = useMemo(() => (icon ? URL.createObjectURL(icon) : null), [icon]);
   useEffect(() => () => void (iconUrl && URL.revokeObjectURL(iconUrl)), [iconUrl]);
@@ -140,25 +173,30 @@ export function PackForm({
   useEffect(() => {
     // Suggestions follow zip replacement, source changes and asynchronously loaded
     // presets. An explicit edit belongs to the user until they clear the field.
-    if (!customAppName.current) form.setFieldValue("app_name", suggestedName);
+    if (!customAppName.current) form.setFieldValue("app_name", suggestedName === undefined
+      ? undefined : Array.from(suggestedName).slice(0, 64).join(""));
   }, [suggestedName, source, scriptId, form]);
   const needsUrl = !info?.public_url;
   const off = !info?.available;
   // 卡密, 云控 and 热更新 need a public URL the app can reach; keep them off until one is set.
   useEffect(() => {
-    if (info) form.setFieldsValue(needsUrl ? { license: false, cloud: false, hot_update: false } : { license: true });
-  }, [info, needsUrl, form]);
+    // A temporary capability-request failure is unknown, not a settings change.
+    // Preserve edits through refreshes and initialize the default only once.
+    if (!info) return;
+    if (!info.public_url) form.setFieldsValue({ license: false, cloud: false, hot_update: false });
+    else if (!initializedFeatures.current) form.setFieldValue("license", true);
+    initializedFeatures.current = true;
+  }, [info?.public_url, form]);
   useEffect(() => {
     if (source !== "script") form.setFieldValue("hot_update", false);
   }, [source, form]);
 
   const submit = useMutation({
-    mutationFn: (v: Record<string, unknown>) => {
+    mutationFn: (draft: NonNullable<typeof review>) => {
       const fd = new FormData();
-      const { source: _source, ...opts } = v;
-      fd.append("options", JSON.stringify(opts));
-      if (source === "upload") fd.append("project", project[0].originFileObj as File);
-      if (icon) fd.append("icon", icon);
+      fd.append("options", JSON.stringify(draft.options));
+      if (draft.project) fd.append("project", draft.project);
+      if (draft.icon) fd.append("icon", draft.icon);
       return api.post<PackJob>("/api/pack/jobs", fd);
     },
     onSuccess: (j) => {
@@ -166,10 +204,116 @@ export function PackForm({
       qc.invalidateQueries({ queryKey: ["pack-jobs"] });
       // Bump versionCode so the next build installs as an update.
       form.setFieldValue("version_code", (form.getFieldValue("version_code") ?? 1) + 1);
+      setStep(0);
+      setReview(undefined);
       onCreated();
     },
     onError: (e) => message.error((e as Error).message),
+    onSettled: () => { submitting.current = false; },
   });
+  const controlsOff = off || validating || submit.isPending;
+
+  const identityFields = ["app_name", "app_id", "version", "version_code"];
+  const featureFields = ["project_name", "abis", "license", "cloud", "cloud_group", "hot_update", "protect", "release", "autostart", "dev_server", "bundle_requirements"];
+  const next = async () => {
+    if (off || submitting.current || advancing.current) return;
+    advancing.current = true;
+    setValidating(true);
+    try {
+      const currentSource = form.getFieldValue("source") as string;
+      const currentScriptId = form.getFieldValue("script_id") as number | undefined;
+      const sourceFields = currentSource === "script" ? ["script_id", "script_version_id"] : [];
+      await form.validateFields(step === 0 ? sourceFields : step === 1 ? identityFields : featureFields);
+      if (currentSource === "upload" && !project.length) {
+        message.error("先选择工程 zip");
+        return;
+      }
+      let sourceVersion: ScriptVersion | undefined;
+      if (currentSource === "script") {
+        // A fast click can precede useWatch's render after changing scripts.
+        // Resolve the versions for the actual form selection, not an old query.
+        const data = await qc.ensureQueryData({
+          queryKey: ["script-versions", currentScriptId],
+          queryFn: () => api.get<{ items: ScriptVersion[] }>(`/api/scripts/${currentScriptId}/versions`),
+        });
+        const versionId = form.getFieldValue("script_version_id") as number | undefined;
+        sourceVersion = data.items.find((v) => versionId ? v.id === versionId : v.current);
+        if (!sourceVersion) {
+          message.error("选择一个可用的小程序版本");
+          return;
+        }
+      }
+      if (form.getFieldValue("source") !== currentSource || (currentSource === "script" && form.getFieldValue("script_id") !== currentScriptId)) return;
+      if (step === 2) {
+        await form.validateFields([...sourceFields, ...identityFields, ...featureFields]);
+        const values = form.getFieldsValue(true) as Record<string, unknown>;
+        const { source: _source, script_id: _sid, script_version_id: _vid, ...options } = values;
+        const script = scripts.data?.items.find((s) => s.id === currentScriptId);
+        if (currentSource === "script" && !script) {
+          message.error("小程序信息尚未就绪，请等待加载完成，或返回工程来源重试");
+          return;
+        }
+        options.app_name = String(options.app_name ?? "").trim() || suggestedName || "";
+        for (const flag of ["license", "cloud", "hot_update", "protect", "release", "autostart", "dev_server", "bundle_requirements"]) {
+          options[flag] = !!options[flag];
+        }
+        if (currentSource === "script") {
+          options.script_id = currentScriptId;
+          options.script_version_id = sourceVersion!.id;
+          options.protect = !!options.protect || !!script?.protect;
+          options.project_name = options.project_name || script?.project_name || "";
+          if (options.hot_update && options.project_name !== script!.project_name) {
+            message.error(`热更新要求工程名和小程序一致（${script!.project_name}），请清空或修正高级选项里的工程名`);
+            return;
+          }
+          if (options.hot_update && (!script!.channel || !Number.isInteger(sourceVersion!.version_code) || sourceVersion!.version_code < 1)) {
+            message.error("热更新频道或代码版本尚未就绪，请返回工程来源重新加载");
+            return;
+          }
+        } else {
+          options.hot_update = false;
+        }
+        setReview({
+          options,
+          project: currentSource === "upload" ? project[0].originFileObj as File : undefined,
+          icon: icon ?? undefined,
+          source: currentSource === "upload" ? project[0].name : `${script!.name} · ${sourceVersion!.version}（版本 ID ${sourceVersion!.id}）`,
+          publicUrl: info?.public_url ?? "",
+          mode: info?.mode,
+          update: options.hot_update ? {
+            channel: script!.channel,
+            code: sourceVersion!.version_code,
+            current: sourceVersion!.current,
+            delivery: deliveryDescription(info),
+          } : undefined,
+        });
+      }
+      setStep((s) => Math.min(3, s + 1));
+    } catch (error) {
+      // Field errors stay beside the inputs; no request is sent before review.
+      if (!(error && typeof error === "object" && "errorFields" in error)) message.error((error as Error).message || "工程版本加载失败，请重试");
+    } finally {
+      advancing.current = false;
+      setValidating(false);
+    }
+  };
+  const confirm = () => {
+    if (off || submitting.current || !review) return;
+    if (review.publicUrl !== info?.public_url || review.mode !== info?.mode) {
+      message.error("打包环境已变化，请返回重新核对参数");
+      return;
+    }
+    if (review.options.release && !info?.release_signing) {
+      message.error("正式签名不可用，请返回检查功能与签名");
+      return;
+    }
+    if ((review.options.license || review.options.cloud || review.options.hot_update) && !info?.public_url) {
+      message.error("公网地址未配置，请返回检查功能与签名");
+      return;
+    }
+    submitting.current = true;
+    submit.mutate(review);
+  };
 
   const summary = [
     w?.app_id ? String(w.app_id) : "未填包名",
@@ -185,6 +329,13 @@ export function PackForm({
 
   return (
     <Card className="pack-form">
+      <ol className="pack-steps" aria-label="打包步骤">
+        {["工程来源", "应用身份", "功能与签名", "参数确认"].map((title, index) => (
+          <li key={title} aria-current={step === index ? "step" : undefined} className={step === index ? "current" : step > index ? "done" : ""}>
+            <span>{index + 1}</span>{title}
+          </li>
+        ))}
+      </ol>
       <Form
         form={form}
         layout="vertical"
@@ -192,12 +343,12 @@ export function PackForm({
         onValuesChange={(changes) => {
           if ("app_name" in changes) customAppName.current = !!changes.app_name?.trim();
         }}
-        onFinish={(v) => {
-          if (source === "upload" && !project.length) {
-            message.error("先选择工程 zip");
-            return;
+        onKeyDown={(e) => {
+          const input = e.target as HTMLInputElement;
+          if (e.key === "Enter" && !e.defaultPrevented && !e.nativeEvent.isComposing && input.tagName === "INPUT" && ["text", "number"].includes(input.type) && input.getAttribute("role") !== "combobox" && !input.closest(".ant-select")) {
+            e.preventDefault();
+            if (step < 3) void next();
           }
-          submit.mutate(v);
         }}
         initialValues={{
           source: preset?.script_id ? "script" : "upload",
@@ -211,8 +362,9 @@ export function PackForm({
           protect: false,
           hot_update: false,
         }}
-        disabled={off}
+        disabled={controlsOff}
       >
+        <div hidden={step !== 0}>
         <Section step={1} title="选择工程">
           <Form.Item name="source" style={{ marginBottom: 12 }}>
             <Segmented
@@ -249,7 +401,7 @@ export function PackForm({
             </Form.Item>
           ) : (
             <Row gutter={12}>
-              <Col span={14}>
+              <Col xs={24} sm={14}>
                 <Form.Item name="script_id" label="小程序" rules={[{ required: true, message: "选择小程序" }]} style={{ marginBottom: 0 }}>
                   <Select
                     placeholder="选择小程序"
@@ -261,7 +413,7 @@ export function PackForm({
                   />
                 </Form.Item>
               </Col>
-              <Col span={10}>
+              <Col xs={24} sm={10}>
                 <Form.Item name="script_version_id" label="版本" style={{ marginBottom: 0 }}>
                   <Select
                     allowClear
@@ -276,7 +428,14 @@ export function PackForm({
             </Row>
           )}
         </Section>
+        {source === "script" && (scripts.isError || versions.isError) && (
+          <Alert type="error" showIcon title="工程或版本加载失败" description="请重试后选择要打包的版本。" action={
+            <Button size="small" onClick={() => { void scripts.refetch(); if (scriptId) void versions.refetch(); }}>重试加载</Button>
+          } />
+        )}
+        </div>
 
+        <div hidden={step !== 1}>
         <Section step={2} title="应用信息">
           <div className="app-info">
             <Upload
@@ -288,7 +447,7 @@ export function PackForm({
               }}
             >
               <Tooltip title={icon ? "更换图标" : "上传图标（PNG，建议 512×512）"}>
-                <button type="button" className="icon-picker" aria-label="上传图标" disabled={off}>
+                <button type="button" className="icon-picker" aria-label="上传图标" disabled={controlsOff}>
                   {iconUrl ? <img src={iconUrl} alt="图标预览" /> : <PictureOutlined />}
                   <span>{icon ? "更换" : "图标"}</span>
                 </button>
@@ -296,12 +455,12 @@ export function PackForm({
             </Upload>
             <div style={{ flex: 1, minWidth: 0 }}>
               <Row gutter={12}>
-                <Col span={12}>
+                <Col xs={24} sm={12}>
                   <Form.Item name="app_name" label="App 名称">
                     <Input maxLength={64} placeholder="默认用小程序名或 zip 文件名" />
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} sm={12}>
                   <Form.Item
                     name="app_id"
                     label="包名"
@@ -310,14 +469,14 @@ export function PackForm({
                       { pattern: /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/, message: "格式如 com.me.game" },
                     ]}
                   >
-                    <Input className="mono" placeholder="com.me.game" />
+                    <Input className="mono" maxLength={128} placeholder="com.me.game" />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={12}>
                 <Col span={12}>
-                  <Form.Item name="version" label="版本号" rules={[{ required: true, message: "填写版本号" }]} style={{ marginBottom: 0 }}>
-                    <Input />
+                  <Form.Item name="version" label="版本号" rules={[{ required: true, message: "填写版本号" }, { pattern: /^[0-9A-Za-z.\-_+]+$/, message: "只使用字母、数字、点、横线、下划线或加号" }]} style={{ marginBottom: 0 }}>
+                    <Input maxLength={32} />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
@@ -328,10 +487,10 @@ export function PackForm({
                         <span>versionCode</span>
                       </Tooltip>
                     }
-                    rules={[{ required: true }]}
+                    rules={[{ required: true }, { type: "integer", min: 1, max: 2100000000, message: "填写 1–2100000000 的整数" }]}
                     style={{ marginBottom: 0 }}
                   >
-                    <InputNumber min={1} style={{ width: "100%" }} />
+                    <InputNumber min={1} max={2100000000} precision={0} style={{ width: "100%" }} />
                   </Form.Item>
                 </Col>
               </Row>
@@ -343,10 +502,12 @@ export function PackForm({
             </Button>
           )}
         </Section>
+        </div>
 
+        <div hidden={step !== 2}>
         <Section
           step={3}
-          title="功能"
+          title="功能与签名"
           extra={
             needsUrl && (
               <a onClick={() => navigate("/settings")}>
@@ -365,7 +526,7 @@ export function PackForm({
                 tone="violet"
                 title="卡密授权"
                 desc="输入卡密才能运行，在本后台激活和复核"
-                disabled={off || needsUrl}
+                disabled={controlsOff || needsUrl}
                 reason={urlReason}
               />
             </Form.Item>
@@ -375,7 +536,7 @@ export function PackForm({
                 tone="green"
                 title="连接云控"
                 desc="首次启动自动接入，单独生成设备密钥"
-                disabled={off || needsUrl}
+                disabled={controlsOff || needsUrl}
                 reason={urlReason}
               />
             </Form.Item>
@@ -385,7 +546,7 @@ export function PackForm({
                 tone="blue"
                 title="热更新"
                 desc="发布新版本后自动更新代码，不用重装"
-                disabled={off || needsUrl || source !== "script"}
+                disabled={controlsOff || needsUrl || source !== "script"}
                 reason={needsUrl ? urlReason : "从「小程序版本」打包时可用"}
               />
             </Form.Item>
@@ -395,10 +556,19 @@ export function PackForm({
                 tone="amber"
                 title="代码保护"
                 desc="只打包字节码，不含 .py 源码"
-                disabled={off}
+                disabled={controlsOff}
               />
             </Form.Item>
           </div>
+          {source === "script" && w?.hot_update ? (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: 14 }}
+              title="代码热更新与 APK 安装更新分别管理"
+              description={<>App 将跟随此小程序的当前发布版本，包含回滚；脚本空闲时检查并验证签名和摘要。{deliveryDescription(info)}。OSS 凭据只留在后台，调整存储配置无需重新打包。</>}
+            />
+          ) : null}
           <Form.Item noStyle shouldUpdate={(a, b) => a.cloud !== b.cloud}>
             {({ getFieldValue }) =>
               getFieldValue("cloud") && (
@@ -429,8 +599,9 @@ export function PackForm({
                       ]}
                     />
                   </Form.Item>
-                  <Form.Item name="project_name" label="工程名" extra="App 内的 Python 包名，默认用 zip 里的目录名">
-                    <Input className="mono" />
+                  <Form.Item name="project_name" label="工程名" extra="App 内的 Python 包名，默认用 zip 里的目录名"
+                    rules={[{ pattern: /^[\p{L}\p{Nl}\p{No}_][\p{L}\p{N}_]*$/u, message: "使用合法的 Python 包名（字母或下划线开头）" }]}>
+                    <Input className="mono" maxLength={64} />
                   </Form.Item>
                   <div className="switch-grid">
                     <Form.Item name="autostart" valuePropName="checked" label="开机自启">
@@ -477,6 +648,39 @@ export function PackForm({
             },
           ]}
         />
+        </div>
+
+        {step === 3 && review && (
+          <Section step={4} title="核对打包参数">
+            <p className="muted">确认后创建构建任务。请核对包名、版本和签名，构建完成后再下载或分发。</p>
+            <dl className="pack-review" aria-label="待提交打包参数">
+              <dt>工程来源</dt><dd>{review.source}</dd>
+              <dt>App 名称</dt><dd>{String(review.options.app_name || "使用工程默认名称")}</dd>
+              <dt>包名</dt><dd className="mono">{String(review.options.app_id)}</dd>
+              <dt>版本</dt><dd>{String(review.options.version)} · versionCode {String(review.options.version_code)}</dd>
+              <dt>CPU 架构</dt><dd>{String(review.options.abis)}</dd>
+              <dt>执行位置</dt><dd>{review.mode === "remote" ? "独立打包机" : review.mode === "local" ? "后台服务器" : "位置未知"}</dd>
+              <dt>公网服务地址</dt><dd>{review.publicUrl || "未配置"}</dd>
+              <dt>签名</dt><dd>{review.options.release ? "正式签名（使用已配置证书）" : "调试签名（用于内部验证）"}</dd>
+              <dt>应用图标</dt><dd>{review.icon?.name || "默认图标"}</dd>
+              <dt>工程名</dt><dd>{String(review.options.project_name || "从 ZIP 工程目录读取")}</dd>
+              {[
+                ["卡密授权", "license"], ["连接云控", "cloud"], ["热更新", "hot_update"], ["代码保护", "protect"],
+                ["开机自启", "autostart"], ["构建时装依赖", "bundle_requirements"], ["调试接口", "dev_server"],
+              ].map(([label, key]) => <div className="pack-review-row" key={key}><dt>{label}</dt><dd>{review.options[key] ? "开启" : "关闭"}</dd></div>)}
+              {review.options.cloud ? <><dt>云控分组</dt><dd>{String(review.options.cloud_group || "默认分组")}</dd></> : null}
+              {review.update && <>
+                <dt>热更新频道</dt><dd className="mono">{review.update.channel}</dd>
+                <dt>内置代码版本</dt><dd>{review.update.code}（与 APK versionCode 独立）</dd>
+                <dt>更新策略</dt><dd>跟随此小程序的当前发布版本，支持回滚</dd>
+                <dt>热更新分发</dt><dd>{review.update.delivery}；按后台运行配置选择</dd>
+              </>}
+            </dl>
+            {review.update && !review.update.current && <Alert type="warning" showIcon style={{ marginBottom: 12 }} title="所选版本不是当前发布版本" description="此包首次检查热更新时会跟随当前发布版本，可能升级或回滚。若小程序尚未发布，发布后才会收到更新。" />}
+            {!review.options.release && <Alert type="warning" showIcon title="本次使用调试签名" description="正式分发前请配置并确认固定签名证书，后续安装更新须保持签名一致。" />}
+            {review.options.dev_server ? <Alert type="warning" showIcon title="已保留调试接口" style={{ marginTop: 12 }} description="请确认此包用于调试；正式分发前关闭调试接口。" /> : null}
+          </Section>
+        )}
 
         <div className="pack-submit">
           <div className="pack-summary">
@@ -484,11 +688,14 @@ export function PackForm({
               <span key={i}>{s}</span>
             ))}
           </div>
-          <Button type="primary" htmlType="submit" icon={<BuildOutlined />} loading={submit.isPending} block size="large">
-            开始打包
-          </Button>
+          <div className="pack-step-actions">
+            {step > 0 && <Button key="back" size="large" disabled={submit.isPending || validating} onClick={() => { setStep((s) => s - 1); setReview(undefined); }}>上一步</Button>}
+            {step < 3 ? <Button key="next" type="primary" size="large" aria-label={step === 2 ? "核对参数" : "下一步"} aria-busy={validating} loading={validating} disabled={off || validating} onClick={() => void next()}>{step === 2 ? "核对参数" : "下一步"}</Button> : (
+              <Button key="confirm" type="primary" icon={<BuildOutlined />} loading={submit.isPending} disabled={off} size="large" onClick={(e) => { if (e.detail <= 1) confirm(); }}>确认并开始打包</Button>
+            )}
+          </div>
           <span className="muted" style={{ fontSize: 12 }}>
-            构建约需 5–10 分钟，可以离开页面，完成后在右侧下载或分发
+            构建用时取决于工程和打包机，可以离开页面，从任务记录查看进度、下载或分发
           </span>
         </div>
       </Form>

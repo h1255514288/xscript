@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { pythonCommand } from "./python";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ServicesContext } from "../src/app-context";
@@ -17,7 +18,7 @@ const specs = builtinSpecs();
 const DEV = "adb:emulator-5554";
 
 function parsesAsPython(sources: string[]): void {
-  execFileSync("python3", ["-c", "import ast,sys\nfor part in sys.stdin.read().split('\\n# ---SPLIT---\\n'):\n    ast.parse(part)\n"], {
+  execFileSync(pythonCommand, ["-c", "import ast,sys\nfor part in sys.stdin.read().split('\\n# ---SPLIT---\\n'):\n    ast.parse(part)\n"], {
     input: sources.join("\n# ---SPLIT---\n"),
   });
 }
@@ -137,13 +138,17 @@ async function mount(patch?: (api: Api) => Partial<Api>) {
   const rpc = new RpcClient(transport);
   const base = createApi(rpc);
   await base.connectAdb("emulator-5554");
-  const api = { ...base, ...(patch ? patch(base) : {}) } as Api;
+  // Deployment tests assume reported prerequisites; missing/unknown prerequisites have their own UI tests.
+  const api = { ...base, checkFlowRuntime: async (id: string) => ({ deviceId: id, checkedAt: Date.now(), state: "online" as const,
+    status: { running: false, accessibility: true, root: false, channel: "accessibility", capture: true, capture_via: "accessibility" } }),
+    ...(patch ? patch(base) : {}) } as Api;
   render(
     <ServicesContext.Provider value={{ rpc, api, inShell: true }}>
       <FlowPage />
     </ServicesContext.Provider>,
   );
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // Flush async device discovery and its effects before starting deployment.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
   return { api: base, transport };
 }
 

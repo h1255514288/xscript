@@ -8,7 +8,7 @@ class ResizeObserverStub {
   unobserve() {}
   disconnect() {}
 }
-Object.defineProperty(window, "ResizeObserver", { configurable: true, writable: true, value: ResizeObserverStub });
+if (typeof window !== "undefined") Object.defineProperty(window, "ResizeObserver", { configurable: true, writable: true, value: ResizeObserverStub });
 
 class DOMMatrixReadOnlyStub {
   a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
@@ -22,13 +22,16 @@ class DOMMatrixReadOnlyStub {
   multiply() { return new DOMMatrixReadOnlyStub(); }
   transformPoint<T>(point: T) { return point; }
 }
-Object.defineProperty(window, "DOMMatrixReadOnly", { configurable: true, writable: true, value: DOMMatrixReadOnlyStub });
-Object.defineProperty(window, "DOMMatrix", { configurable: true, writable: true, value: DOMMatrixReadOnlyStub });
+if (typeof window !== "undefined") {
+  Object.defineProperty(window, "DOMMatrixReadOnly", { configurable: true, writable: true, value: DOMMatrixReadOnlyStub });
+  Object.defineProperty(window, "DOMMatrix", { configurable: true, writable: true, value: DOMMatrixReadOnlyStub });
+}
 
 // findBy*/waitFor: the full parallel run (14+ jsdom files) can exceed the 1 s default on a busy machine
 configure({ asyncUtilTimeout: 4000 });
 
 afterEach(() => {
+  if (typeof window === "undefined") return;
   cleanup();
   clearDraft(); // the flow page keeps its draft across mounts; each test starts from the sample
   resetCanvasInbox();

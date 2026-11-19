@@ -15,9 +15,25 @@ Android 应用，以及它内嵌的 Python 运行时。
 ```bash
 ./android/build.sh                          # 调试版 APK -> android/app/build/outputs/apk/debug/
 ./android/build.sh :app:testDebugUnitTest   # JVM 单元测试
+./android/build.sh :app:lintDebug           # API / 资源 / 权限等静态检查
 ```
 
 `backend/xscript_pack.py` 同样通过 `build.sh` 构建，并传入 `-Pxscript.pack=<pack.properties>`（见 [docs/PACKAGING.md](../docs/PACKAGING.md)）。
+
+### APK 静态兼容检查
+
+构建后运行（需要 Android SDK 的 `aapt2` / `aapt` 和 `zipalign`）：
+
+```bash
+python scripts/check_16kb.py android/app/build/outputs/apk/debug/app-debug.apk --json build/compatibility.json
+python scripts/check_16kb.py android/app/build/outputs/apk/debug/app-debug.apk --strict
+```
+
+报告从实际 APK 读取最低 / 目标系统版本、原生库 ABI、SHA-256、ZIP 与 ELF 对齐及 `pageSizeCompat` 实际值，包含 Chaquopy 内嵌归档里的原生库。`native` 表示已检查库的原生 16KB 对齐，`compat` 表示部分内嵌库依赖兼容模式，`unsupported` 表示检查不满足，`incomplete` 表示缺工具、文件损坏或证据无法解析。普通模式允许 `native` / `compat`（退出码 0）；严格模式拒绝 `compat`（退出码 1）；检查不完整退出码 2。CI 保存各构建的 JSON 报告。
+
+这些结论仅是静态构建证据，兼容模式仍取决于系统和设备；不能代替实际安装、NumPy / OpenCV / OCR 调用或各 ROM 后台运行验证。当前默认仅包含 ARM64 与 x86_64，不支持仅有 32 位运行环境的设备。兼容性改进范围见 [FEATURE-027](../docs/features/FEATURE-027-android-compatibility.md)。
+
+CI 的 Debug 作业同时执行 Android Lint，并保存 Lint 与 APK 兼容报告。文件权限在 API 26–29 申请实际的读取与写入运行时权限，API 30+ 使用所有文件访问设置；拒绝时首页与工程引导保持未授权状态。安装器或浏览器不可用时，打包应用的更新弹窗会给出错误提示并允许重试。第二轮改进及验证边界见 [后续记录](../docs/features/FEATURE-027-followup.md)。
 
 ### 正式版签名
 

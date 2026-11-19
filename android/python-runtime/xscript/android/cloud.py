@@ -23,8 +23,11 @@ from xscript.runtime.bridge import bridge
 def _control(op, arg=""):
     raw = bridge.control(op, arg)
     if raw and raw.startswith("{") and '"error"' in raw:
-        err = json.loads(raw).get("error")
-        if err:
+        reply = json.loads(raw)
+        err = reply.get("error")
+        # Status/connect snapshots include the last connection diagnostic, even after a
+        # normal close. Bridge failures contain only error, without the state field.
+        if err and not (op in ("cloud_status", "cloud_connect") and "state" in reply):
             raise RuntimeError(err)
     return raw
 

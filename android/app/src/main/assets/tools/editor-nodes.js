@@ -22,6 +22,33 @@
     return best;
   }
 
+  /** Every overlapping node, in the same picking order as hitTest, including enclosing layouts. */
+  function hitCandidates(roots, x, y, excludeSystem = false) {
+    const found = []; let order = 0;
+    const visit = (n, depth) => {
+      if (excludeSystem && n.package === "com.android.systemui") return;
+      const rect = n.rect, at = order++;
+      if (rect && contains(rect, x, y)) found.push({node:n, depth, area:(rect.r - rect.l) * (rect.b - rect.t), order:at});
+      for (const child of n.children || []) visit(child, depth + 1);
+    };
+    for (const n of roots || []) visit(n, 0);
+    return found.sort((a, b) => a.area - b.area || b.depth - a.depth || b.order - a.order).map(item => item.node);
+  }
+
+  /** Navigation follows actual children arrays, not arithmetic on potentially sparse paths. */
+  function nodeFamily(roots, target, excludeSystem = false) {
+    const empty = {parent:null, child:null, previous:null, next:null, position:0, siblings:0};
+    const visit = (list, parent) => {
+      const visible = list.filter(n => !excludeSystem || n.package !== "com.android.systemui");
+      const at = visible.indexOf(target);
+      if (at >= 0) return {parent, child:(target.children || []).find(n => !excludeSystem || n.package !== "com.android.systemui") || null,
+        previous:visible[at - 1] || null, next:visible[at + 1] || null, position:at + 1, siblings:visible.length};
+      for (const n of visible) { const found = visit(n.children || [], n); if (found) return found; }
+      return null;
+    };
+    return target ? visit(roots || [], null) || empty : empty;
+  }
+
   /** Nodes from a root down to `target` (inclusive), or [] when it is not in the tree. */
   function ancestry(roots, target) {
     const trail = [];
@@ -126,6 +153,33 @@
       if (!f.flag && c.op !== "exact" && !c.value) return "包含或正则条件不能为空";
     }
     return "";
+  }
+
+  /** Preview supported filters on the entire frozen tree. Python regex / XPath stay on the device. */
+  function previewCriteria(roots, criteria, {kind = "find", relation = "", excludeSystem = false} = {}) {
+    const unknown = reason => ({supported:false, reason, matches:[]});
+    if (kind === "xpath") return unknown("XPath 请使用在线测试，本地不解释 XPath");
+    if (kind === "tap") return unknown("坐标代码没有节点匹配条件");
+    if (relation) return unknown("关系定位请使用在线测试，本地不推算关系结果");
+    const error = criteriaError(criteria); if (error) return unknown(error);
+    const active = criteria.filter(c => c.enabled);
+    if (active.some(c => c.op === "regex")) return unknown("Python 正则请使用在线测试，本地不使用浏览器正则代替");
+    const found = [], stack = [...(roots || [])].reverse();
+    const match = (n, c) => {
+      const field = FIELDS.find(f => f.key === c.field);
+      if (field.flag) return (n[c.field] === undefined ? ["enabled", "visible"].includes(c.field) : !!n[c.field]) === c.value;
+      if (field.number) return Number(n[c.field] ?? (c.field === "childCount" ? (n.children || []).length : 0)) === c.value;
+      const actual = n[c.field] || "", values = [String(actual)];
+      if (c.field === "type") values.push(shortType(String(actual)));
+      if (c.field === "id") values.push(String(actual).includes(":id/") ? String(actual).split(":id/").slice(1).join(":id/") : String(actual));
+      return values.some(value => c.op === "contains" ? value.includes(c.value) : value === c.value);
+    };
+    while (stack.length) {
+      const n = stack.pop();
+      if (Object.keys(n).length && (!excludeSystem || n.package !== "com.android.systemui") && active.every(c => match(n, c))) found.push(n);
+      const kids = n.children || []; for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+    return {supported:true, reason:"", matches:found};
   }
   // Python re.fullmatch uses DOTALL in the runtime. Escape literal contains values, including whitespace/#.
   const regexLiteral = value => value.replace(/[.*+?^${}()|[\]\\\s#-]/g, "\\$&");
@@ -279,20 +333,43 @@
 
   /** Where to add a missing import line: null when `text` already has it, else {at, text} (after the leading import block). */
   function importEdit(text, line) {
-    const lines = String(text).split("\n");
-    if (lines.some(l => l.trim() === line)) return null;
-    const m = /^from\s+(\S+)\s+import\s+(\w+)$/.exec(line);
-    if (m && lines.some(l => { const f = /^from\s+(\S+)\s+import\s+\(?([^#)]*)/.exec(l); return f && f[1] === m[1] && f[2].split(",").some(x => x.trim().split(/\s+/)[0] === m[2] && !/\sas\s/.test(x)); })) return null;
-    let at = 0, offset = 0, end = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i], t = l.trim();
-      offset += l.length + 1;
-      if (/^(import|from)\s/.test(l)) { at = offset; end = i + 1; continue; }
-      if (t === "" || t.startsWith("#")) { if (!end) at = offset; continue; }
-      break;
+    text = String(text);
+    // The editor loads its Python tokenizer before this module; Node helpers use the same implementation.
+    const parser = root.EditorParse || (typeof require === "function" ? require("./editor-parse.js").EditorParse : null);
+    const starts = [0]; for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+    const statements = []; let tokens = [], depth = 0, level = 0;
+    for (const t of parser.tokenize(text)) {
+      if (t.t === "INDENT") { depth++; continue; }
+      if (t.t === "DEDENT") { depth--; continue; }
+      if (t.t === "ERR" || t.t === "END") break;
+      if (t.t === "NEWLINE") {
+        if (tokens.length) statements.push({tokens, level, end: starts[t.line] ?? text.length});
+        tokens = []; continue;
+      }
+      if (!tokens.length) level = depth;
+      tokens.push(t);
     }
-    if (!end) at = 0;                                // no imports yet: put it on the first line
-    return {at: Math.min(at, String(text).length), text: line + "\n"};
+    const m = /^from\s+(\S+)\s+import\s+(\w+)$/.exec(line);
+    if (m && statements.some(s => {
+      const ts = s.tokens, imp = ts.findIndex(t => t.v === "import");
+      if (s.level || ts[0].v !== "from" || ts.slice(1, imp).map(t => t.v).join("") !== m[1]) return false;
+      // A semicolon ends this import; later expressions can mention names without importing them.
+      const semi = ts.findIndex(t => t.v === ";");
+      return ts.slice(imp + 1, semi < 0 ? undefined : semi).some((t, i, names) => t.t === "NAME" && t.v === m[2] &&
+        (i === 0 || ["(", ","].includes(names[i - 1].v)) && names[i + 1]?.v !== "as");
+    })) return null;
+    let at = statements.length ? starts[statements[0].tokens[0].line - 1] : text.length;
+    for (const [i, s] of statements.entries()) {
+      const ts = s.tokens, first = ts[0];
+      // Keep the module docstring first and advance past entire parenthesized / continued imports.
+      const semi = ts.findIndex(t => t.v === ";"), expression = semi < 0 ? ts : ts.slice(0, semi);
+      const doc = i === 0 && expression.some(t => t.t === "STRING") && expression
+        .every(t => t.t === "STRING" && /^(r|u)?$/i.test(t.pfx) || ["(", ")"].includes(t.v));
+      if (s.level || !doc && !(first.t === "NAME" && ["import", "from"].includes(first.v))) break;
+      at = s.end;
+    }
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    return {at, text: (at && text[at - 1] !== "\n" ? newline : "") + line + newline};
   }
 
   /** Attribute rows for the detail list. */
@@ -339,7 +416,7 @@
     } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
 
-  const EditorNodes = {A11Y_CODE, FIELDS, defaultCriteria, criteriaError, hitTest, ancestry, rows, count, label, pyStr, xpathStr, selectorChain, nodeXPath, center, KINDS, snippet, fullText, runCode, recentEntry, pushRecent, findRecent, tryCode, tryVerdict, fragile, FRAGILE, stableAlternative, importEdit, attrs, boxStyle, shortType};
+  const EditorNodes = {A11Y_CODE, FIELDS, defaultCriteria, criteriaError, previewCriteria, hitTest, hitCandidates, nodeFamily, ancestry, rows, count, label, pyStr, xpathStr, selectorChain, nodeXPath, center, KINDS, snippet, fullText, runCode, recentEntry, pushRecent, findRecent, tryCode, tryVerdict, fragile, FRAGILE, stableAlternative, importEdit, attrs, boxStyle, shortType};
   EditorNodes.deviceRequest = deviceRequest;
 
   // ---- browser dock ----
@@ -347,7 +424,7 @@
   function initNodes(ctx) {
     const $ = id => document.getElementById(id);
     const make = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-    const st = {tree: null, total: 0, selected: null, collapsed: new Set(), shotUrl: "", selector: "", token: 0, tryToken: 0, shotToken: 0, criteria: [], edited: false, loading: false};
+    const st = {tree: null, total: 0, selected: null, collapsed: new Set(), shotUrl: "", selector: "", token: 0, tryToken: 0, shotToken: 0, criteria: [], edited: false, loading: false, previewPage: 0, locationPath: null};
     const requests = new Map(); st.stale = false; st.shotKind = "none"; st.hits = [];
     function stopRequests(...names) { for (const name of names) { requests.get(name)?.abort(); requests.delete(name); } }
     async function request(name, url, init = {}, type = "json", timeout = 10000) {
@@ -359,12 +436,44 @@
       st.shotKind = kind;
       const badge = $("node-shot-state"); if (badge) { badge.textContent = text; badge.classList.toggle("stale", kind === "stale" || kind === "none"); }
       if (kind !== "tree") { $("node-box").hidden = true; $("node-all-boxes")?.replaceChildren(); }
+      if (kind !== "tree") { st.pickPoint = null; renderCandidates(); }
       hoverNode(null);
     }
-    function showShot(blob, kind) {
-      if (st.shotUrl) URL.revokeObjectURL(st.shotUrl);
-      st.shotUrl = URL.createObjectURL(blob); $("node-shot").src = st.shotUrl; $("node-shot").hidden = false; $("node-shot-note").hidden = true;
-      screenshotState(kind, (kind === "tree" ? "节点截图" : "测试截图") + " · " + new Date().toLocaleTimeString());
+    async function showShot(blob, kind, isCurrent) {
+      const name = kind + "-decode";
+      stopRequests(name);
+      const controller = new AbortController(); requests.set(name, controller);
+      const url = URL.createObjectURL(blob), image = new Image();
+      let retained = false;
+      try {
+        image.src = url;
+        await new Promise((resolve, reject) => {
+          let finished = false;
+          const finish = error => {
+            if (finished) return; finished = true;
+            clearTimeout(timer); controller.signal.removeEventListener("abort", abort);
+            if (error) reject(error); else resolve();
+          };
+          const abort = () => finish(new DOMException("Aborted", "AbortError"));
+          const timer = setTimeout(() => finish(new Error("截图解码超时，请重新获取节点")), 6000);
+          controller.signal.addEventListener("abort", abort, {once:true});
+          image.decode().then(() => finish(), () => finish(new Error("截图无法解码，请重新获取节点")));
+        });
+        if (controller.signal.aborted || !isCurrent()) return false;
+        // /screen without a `max` query returns capture pixels, not a scaled preview. A rotation between
+        // reading the tree and capturing the screen must not silently map the old coordinates onto a new frame.
+        if (!st.tree || image.naturalWidth !== st.tree.width || image.naturalHeight !== st.tree.height) {
+          throw new Error("截图尺寸与节点不一致（" + image.naturalWidth + "×" + image.naturalHeight + "），请重新获取节点");
+        }
+        if (st.shotUrl) URL.revokeObjectURL(st.shotUrl);
+        st.shotUrl = url; retained = true;
+        $("node-shot").src = url; $("node-shot").hidden = false; $("node-shot-note").hidden = true;
+        screenshotState(kind, (kind === "tree" ? "节点截图" : "测试截图") + " · " + new Date().toLocaleTimeString());
+        return true;
+      } finally {
+        if (!retained) URL.revokeObjectURL(url);
+        if (requests.get(name) === controller) requests.delete(name);
+      }
     }
     const info = (text, error = false) => { $("node-info").textContent = text; $("node-info").classList.toggle("error", error); };
     const takeBusy = busy => {
@@ -486,7 +595,82 @@
         const b = make("div", "node-outline"); Object.assign(b.style, css); $("node-all-boxes").append(b);
       }
     }
+    function revealSnapshotNode(n) {
+      st.locationPath = null;
+      $("node-filter").value = "";
+      for (const parent of ancestry(st.tree.roots, n)) st.collapsed.delete(key(parent));
+      if ($("node-only-matches")) $("node-only-matches").checked = false;
+      renderTree();
+      let row = [...$("node-tree").querySelectorAll(".node-row")].find(r => r._node === n);
+      if (!row && $("node-location-filter")) {
+        // Keep the renderer bounded while making a match past its 2000-row limit reachable.
+        // This only narrows the tree display; the selected query and full match count stay intact.
+        st.locationPath = key(n); renderTree();
+        row = [...$("node-tree").querySelectorAll(".node-row")].find(r => r._node === n);
+      }
+      if (row) { row.classList.add("located"); row.scrollIntoView({block:"nearest"}); row.focus({preventScroll:true}); }
+      else { st.locationPath = null; renderTree(); info("节点位于当前树的显示上限之外，请通过搜索缩小范围", true); }
+      hoverNode(n);
+    }
+    function renderPreview(keepPage = false) {
+      const panel = $("node-preview"); if (!panel) return;
+      panel.hidden = !st.selected || !st.tree;
+      const list = $("node-preview-list"); list.replaceChildren();
+      if (!keepPage) st.previewPage = 0;
+      if ($("node-preview-pager")) $("node-preview-pager").hidden = true;
+      if ($("node-preview-range")) $("node-preview-range").textContent = "";
+      panel.dataset.state = "unknown";
+      if (panel.hidden) return;
+      const summary = $("node-preview-summary"), note = $("node-preview-note");
+      if (st.loading) { summary.textContent = "正在更新节点快照…"; note.textContent = "新快照返回后重新计算。"; return; }
+      const preview = previewCriteria(st.tree.roots, st.edited ? st.criteria : defaultCriteria(st.selected, st.tree.roots), {kind:$("node-kind").value, ...options()});
+      if (!preview.supported) { summary.textContent = "本快照未计算匹配数"; note.textContent = preview.reason; return; }
+      const matches = preview.matches;
+      const pageSize = 20;
+      st.previewPage = Math.min(st.previewPage, Math.max(0, Math.ceil(matches.length / pageSize) - 1));
+      const start = st.previewPage * pageSize, end = Math.min(start + pageSize, matches.length);
+      panel.dataset.state = matches.length > 1 ? "ambiguous" : matches.length ? "unique" : "empty";
+      summary.textContent = "本快照匹配 " + matches.length + " 个节点" + (matches.length > 1 ? " · 选择器有歧义" : "");
+      note.textContent = (st.stale ? "这是上次保留的旧快照。" : "仅检查当前冻结树，不请求设备。") +
+        (matches.length > 1 ? ".find() 使用第一个结果，可增加稳定条件缩小范围。" : matches.length === 1 ? "单次快照唯一不代表界面变化后仍唯一。" : "零匹配不代表设备当前界面没有目标。") +
+        (mode() ? "" : "精简树可能省略布局节点。") + (matches.length > pageSize ? "匹配结果分页展示，计数包含全部匹配。" : "");
+      list.start = start + 1;
+      if ($("node-preview-pager")) {
+        $("node-preview-pager").hidden = matches.length <= pageSize;
+        $("node-preview-previous").disabled = start === 0;
+        $("node-preview-next").disabled = end >= matches.length;
+        $("node-preview-range").textContent = matches.length ? (start + 1) + "–" + end + " / " + matches.length : "0 / 0";
+      }
+      for (const n of matches.slice(start, end)) {
+        const li = make("li"), button = make("button", "", label(n) + " · " + (n.path || "无路径")); button.type = "button";
+        button.title = "定位快照中的 " + (n.type || "节点") + "；保留当前查询条件";
+        button.addEventListener("click", () => revealSnapshotNode(n)); li.append(button); list.append(li);
+      }
+    }
+    function renderFamily() {
+      const family = nodeFamily(st.tree?.roots, st.selected, options().excludeSystem);
+      for (const [id, field] of [["node-parent", "parent"], ["node-child", "child"], ["node-previous", "previous"], ["node-next", "next"]]) {
+        const button = $(id); if (!button) continue;
+        const target = family[field]; button.disabled = st.loading || !target;
+        button.title = target ? label(target) + " · " + (target.path || "") : "当前层级没有对应节点";
+      }
+      if ($("node-family-position")) $("node-family-position").textContent = st.selected ? "同级 " + family.position + " / " + family.siblings + " · 子节点 " + (st.selected.children || []).filter(n => !options().excludeSystem || n.package !== "com.android.systemui").length : "从树或画面选择节点后浏览层级";
+    }
+    function renderCandidates() {
+      const panel = $("node-pick-panel"); if (!panel) return;
+      panel.hidden = !st.pickPoint || !st.tree || st.shotKind !== "tree";
+      const list = $("node-pick-list"); list.replaceChildren(); if (panel.hidden) return;
+      const {x, y} = st.pickPoint, candidates = hitCandidates(st.tree.roots, x, y, options().excludeSystem);
+      $("node-pick-summary").textContent = "画面位置 " + x + ", " + y + " · " + candidates.length + " 个重叠节点" + (candidates.length > 30 ? "（列出前 30 个）" : "");
+      for (const n of candidates.slice(0, 30)) {
+        const li = make("li"), button = make("button", "", shortType(n.type) + " · " + label(n) + " · " + (n.path || "无路径")); button.type = "button";
+        button.disabled = st.loading; button.setAttribute("aria-current", String(n === st.selected));
+        button.addEventListener("click", () => { $("node-filter").value = ""; remember(n); select(n, {reveal:true, focus:true, keepCandidates:true}); });
+        li.append(button); list.append(li);
+      }
+    }
     function renderDetail() {
+      if (st.locationPath !== null) { st.locationPath = null; renderTree(); }
       clearTry();
       $("node-tree").setAttribute("aria-busy", String(st.loading));
       for (const id of ["node-kind", "node-xpath", "node-relation", "node-relation-index"]) if ($(id)) $(id).disabled = st.loading;
@@ -522,16 +706,21 @@
           button.addEventListener("click", () => { remember(parent); select(parent, {reveal:true, focus:true}); }); trail.append(button);
         }
       }
+      renderFamily(); renderPreview(); renderCandidates();
       drawSelection();
     }
     function renderTree({resetScroll = false} = {}) {
       const box = $("node-tree"), keepScroll = box.scrollTop; box.replaceChildren();
+      if ($("node-location-filter")) {
+        $("node-location-filter").hidden = st.locationPath === null;
+        $("node-location-path").textContent = st.locationPath === null ? "" : "仅显示定位节点及父级 · 路径 " + st.locationPath;
+      }
       if (!st.tree) {
         box.append(make("p", "empty-hint", "点击「获取节点」读取手机界面，或从上方切换到完整树。"));
         if ($("node-tree-count")) $("node-tree-count").textContent = "0";
         return;
       }
-      const {rows: list, truncated} = rows(st.tree.roots, {collapsed: st.collapsed, filter: $("node-filter").value, excludeSystem: options().excludeSystem, paths: $("node-only-matches")?.checked ? st.matchPaths : null});
+      const {rows: list, truncated} = rows(st.tree.roots, {collapsed: st.collapsed, filter: $("node-filter").value, excludeSystem: options().excludeSystem, paths: st.locationPath !== null ? new Set([st.locationPath]) : $("node-only-matches")?.checked ? st.matchPaths : null});
       const total = st.total || count(st.tree.roots);
       if ($("node-tree-count")) $("node-tree-count").textContent = list.length === total ? String(total) : list.length + " / " + total;
       for (const r of list) {
@@ -553,8 +742,10 @@
       if (sel) sel.tabIndex = 0;
       box.scrollTop = resetScroll ? 0 : keepScroll;
     }
-    function select(n, {reveal = false, focus = false} = {}) {
+    function select(n, {reveal = false, focus = false, keepCandidates = false} = {}) {
       if (st.loading) return;
+      st.locationPath = null;
+      if (!keepCandidates) st.pickPoint = null;
       st.selected = n;
       resetCriteria();
       if (n && reveal) for (const a of ancestry(st.tree.roots, n)) if (a !== n) st.collapsed.delete(key(a));
@@ -570,6 +761,7 @@
       if ($("node-hover-note")) $("node-hover-note").textContent = n ? label(n) + " · " + (n.type || "") + " · 路径 " + n.path : "悬停预览节点，点击选取；测试截图可点选匹配结果。";
     }
     function locateHit(hit) {
+      st.locationPath = null;
       for (const h of st.hits) { h.box?.classList.toggle("focused", h === hit); h.button?.setAttribute("aria-current", String(h === hit)); }
       if (hit.box) hit.box.scrollIntoView({block:"nearest", inline:"nearest"});
       const n = hit.snapshot;
@@ -586,7 +778,7 @@
     function clearTry() {
       if (st.shotKind === "test" && st.hits.length) screenshotState("stale", "保留的测试截图，获取节点后可继续选点");
       st.tryToken += 1;
-      stopRequests("test", "test-shot", "run"); st.hits = [];
+      stopRequests("test", "test-shot", "test-decode", "run"); st.hits = [];
       if ($("node-cancel")) $("node-cancel").hidden = true;
       $("node-try-result").textContent = ""; $("node-try-result").classList.remove("error", "ok");
       $("node-hits").replaceChildren();
@@ -605,8 +797,10 @@
     async function tryIt() {
       const n = st.selected, code = current() && tryCode(n, $("node-kind").value, mode(), st.tree && st.tree.roots, criteria(), options());
       if (!code || st.stale) return;
+      if (st.locationPath !== null) { st.locationPath = null; renderTree(); }
       clearTry();
       ++st.shotToken;
+      stopRequests("tree-shot", "tree-decode");
       const custom = !!criteria() || !!options().relation || $("node-kind").value === "xpath";
       const token = st.tryToken, out = $("node-try-result");
       const started = performance.now();
@@ -625,9 +819,14 @@
         const elapsed = ((performance.now() - started) / 1000).toFixed(2) + " 秒";
         out.textContent = "查找完成：" + v.hits.length + " 个匹配 · " + elapsed + " · 正在更新截图…";
         const blob = await fresh; if (token !== st.tryToken) return;
-        if (blob) showShot(blob, "test");
-        else screenshotState("stale", "截图未刷新，暂不标注结果");
-        out.textContent = v.text + " · " + elapsed + (blob ? " · 截图已刷新" : " · 截图未刷新，结果见列表"); out.classList.add(v.ok ? "ok" : "error");
+        let shotReady = false, shotError = "";
+        if (blob) {
+          try { shotReady = await showShot(blob, "test", () => token === st.tryToken); }
+          catch (e) { shotError = e.message; }
+          if (token !== st.tryToken) return;
+        }
+        if (!shotReady) screenshotState("stale", shotError || "截图未刷新，暂不标注结果");
+        out.textContent = v.text + " · " + elapsed + (shotReady ? " · 截图已刷新" : " · " + (shotError || "截图未刷新") + "，结果见列表"); out.classList.add(v.ok ? "ok" : "error");
         const rawHits = JSON.parse(data.result || "[]");
         for (const [i, h] of v.hits.entries()) {
           const values = rawHits[i] || [], name = values[6] || values[7] || values[5] || "";
@@ -643,7 +842,7 @@
         if ($("node-match-count")) $("node-match-count").textContent = v.hits.length ? (v.hits.length >= 50 ? "50+" : String(v.hits.length)) + " 个" : "";
         if ($("node-result-filter")) { $("node-result-filter").hidden = !v.hits.length; $("node-only-matches").checked = !!v.hits.length; }
         renderTree();
-        if (blob && st.tree && !$("node-shot").hidden) for (const h of v.hits) {
+        if (shotReady && st.tree && !$("node-shot").hidden) for (const h of v.hits) {
           const css = boxStyle(h.rect, st.tree.width, st.tree.height); if (!css) continue;
           const b = make("div", "node-hit" + (custom ? " query-match" : "") + (h.self ? " self" : "")); b.title = h.path; Object.assign(b.style, css); $("node-hits").append(b); h.box = b;
         }
@@ -675,7 +874,7 @@
       const token = ++st.token, requestedMode = $("node-full").checked ? 1 : 0;
       const previous = st.selected && recentEntry(st.selected), draft = {criteria:st.criteria.map(c => ({...c})), edited:st.edited, ...options()};
       const customXPath = st.selected && draft.xpath !== nodeXPath(st.selected, st.tree?.roots);
-      stopRequests("tree-shot"); screenshotState("stale", "正在获取新节点…");
+      stopRequests("tree-shot", "tree-decode"); screenshotState("stale", "正在获取新节点…");
       ++st.shotToken; st.loading = true; renderDetail();
       takeBusy(true); info("读取节点…");
       try {
@@ -716,11 +915,11 @@
         const r = await request("tree-shot", "/screen?t=" + Date.now(), {cache: "no-store", headers: {"X-XScript-Client": "tools"}}, "blob", 6000);
         if (!r.ok) throw new Error("HTTP " + r.status);
         const blob = r.data; if (token !== st.token || shotToken !== st.shotToken) return;
-        showShot(blob, "tree");
+        if (!await showShot(blob, "tree", () => token === st.token && shotToken === st.shotToken)) return;
       } catch (e) {
         if (token !== st.token || shotToken !== st.shotToken) return;
         img.hidden = true; $("node-shot-note").hidden = false;
-        screenshotState("none", "截图不可用，仍可从树中选择");
+        screenshotState("none", /截图/.test(e.message) ? e.message : "截图不可用，仍可从树中选择");
       }
       drawSelection();
     }
@@ -748,13 +947,23 @@
     $("node-cancel")?.addEventListener("click", () => { renderDetail(); $("node-try-result").textContent = "已停止等待，匹配条件已保留；设备上的只读查询可能仍在结束中"; });
     $("node-reset").addEventListener("click", () => { resetCriteria(); renderDetail(); $("node-try-result").textContent = "已重置测试，恢复所选节点的默认条件"; });
     $("node-outlines")?.addEventListener("change", drawOutlines);
-    $("node-only-matches")?.addEventListener("change", () => renderTree({resetScroll: true}));
+    $("node-only-matches")?.addEventListener("change", () => { st.locationPath = null; renderTree({resetScroll: true}); });
+    $("node-location-clear")?.addEventListener("click", () => { st.locationPath = null; renderTree({resetScroll:true}); $("node-filter").focus(); });
+    for (const [id, direction] of [["node-preview-previous", -1], ["node-preview-next", 1]]) $(id)?.addEventListener("click", () => {
+      if (st.loading) return;
+      st.previewPage = Math.max(0, st.previewPage + direction); renderPreview(true);
+      $("node-preview-list").scrollTop = 0;
+    });
+    for (const [id, field] of [["node-parent", "parent"], ["node-child", "child"], ["node-previous", "previous"], ["node-next", "next"]]) $(id)?.addEventListener("click", () => {
+      const target = nodeFamily(st.tree?.roots, st.selected, options().excludeSystem)[field];
+      if (target && !st.loading) { $("node-filter").value = ""; remember(target); select(target, {reveal:true, focus:true}); }
+    });
     for (const layout of ["grouped", "custom"]) $("node-layout-" + layout)?.addEventListener("click", () => {
       fieldLayout = layout; try { localStorage.setItem("xs-node-field-layout", layout); } catch {} renderCriteria();
     });
     $("node-layout-reset")?.addEventListener("click", () => { fieldOrder = FIELDS.map(f => f.key); try { localStorage.removeItem("xs-node-field-order"); } catch {} renderCriteria(); });
-    $("node-expand")?.addEventListener("click", () => { st.collapsed.clear(); renderTree({resetScroll: true}); });
-    $("node-collapse")?.addEventListener("click", () => { st.collapsed = new Set(rows(st.tree?.roots).rows.map(r => key(r.node))); renderTree({resetScroll: true}); });
+    $("node-expand")?.addEventListener("click", () => { st.locationPath = null; st.collapsed.clear(); renderTree({resetScroll: true}); });
+    $("node-collapse")?.addEventListener("click", () => { st.locationPath = null; st.collapsed = new Set(rows(st.tree?.roots).rows.map(r => key(r.node))); renderTree({resetScroll: true}); });
     $("node-exclude-system")?.addEventListener("change", () => {
       if (st.selected?.package === "com.android.systemui" && options().excludeSystem) select(null);
       renderTree({resetScroll: true}); renderDetail();
@@ -762,7 +971,7 @@
     $("node-xpath")?.addEventListener("input", renderDetail);
     $("node-relation")?.addEventListener("change", renderDetail);
     $("node-relation-index")?.addEventListener("input", renderDetail);
-    $("node-filter").addEventListener("keydown", e => { if (e.key === "Escape") { $("node-filter").value = ""; renderTree(); } });
+    $("node-filter").addEventListener("keydown", e => { if (e.key === "Escape") { st.locationPath = null; $("node-filter").value = ""; renderTree(); } });
     $("node-alt-use").addEventListener("click", () => { if (st.alt) { remember(st.alt); select(st.alt, {reveal: true, focus: true}); } });
     $("node-recent").addEventListener("change", () => {
       const entry = st.recent[Number($("node-recent").value)]; $("node-recent").value = "";
@@ -773,7 +982,7 @@
       info("已选中最近的「" + entry.label + "」（路径 " + n.path + "）");
     });
     $("node-full").addEventListener("change", take);
-    $("node-filter").addEventListener("input", () => renderTree({resetScroll: true}));
+    $("node-filter").addEventListener("input", () => { st.locationPath = null; renderTree({resetScroll: true}); });
     $("node-kind").addEventListener("change", () => { try { localStorage.setItem("xs-node-kind", $("node-kind").value); } catch (e) { /* storage off */ } renderDetail(); });
     $("node-copy").addEventListener("click", () => { const s = current(); if (s) XS.copy(fullText(s), "已复制代码"); });
     $("node-copy-selector")?.addEventListener("click", () => { if (st.selector) XS.copy(st.selector, "已复制选择器"); });
@@ -824,7 +1033,8 @@
       }
       if (st.shotKind !== "tree") { info("当前截图与节点未同步，请先获取节点再从画面选取", true); return; }
       const hit = hitTest(st.tree.roots, x, y, options().excludeSystem);
-      if (hit) { $("node-filter").value = ""; remember(hit); select(hit, {reveal: true}); } else info("x=" + x + "，y=" + y + " 处没有节点");
+      st.pickPoint = point;
+      if (hit) { $("node-filter").value = ""; remember(hit); select(hit, {reveal: true, keepCandidates:true}); } else { renderCandidates(); info("x=" + x + "，y=" + y + " 处没有节点"); }
     });
     document.addEventListener("keydown", e => {
       if (document.querySelector(".xs-dialog-backdrop")) return;

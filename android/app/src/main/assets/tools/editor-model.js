@@ -6,6 +6,15 @@
       this.api = api;
       this.project = "";
       this.documents = new Map();
+      this.onDraftEvent = null;
+    }
+    /** Optional local-backup observer. Persistence failures must not interrupt editing or device operations. */
+    notifyDraft(event) {
+      try {
+        if (typeof this.onDraftEvent !== "function") return;
+        const result = this.onDraftEvent(event);
+        if (result && typeof result.then === "function") Promise.resolve(result).catch(() => {});
+      } catch (e) { /* local backup is optional */ }
     }
     projectUrl(project = this.project) {
       if (!project) throw new Error("请先选择工程");
@@ -125,11 +134,13 @@
       if (this.documents.has(key)) return this.documents.get(key);
       const doc = { project, path, content: file.content || "", saved: file.content || "", binary: file.encoding === "base64" };
       this.documents.set(key, doc);
+      this.notifyDraft({type: "opened", doc});
       return doc;
     }
     edit(doc, value) {
       if (doc.binary) throw new Error("二进制文件不能作为文本编辑");
       doc.content = value;
+      this.notifyDraft({type: "edit", doc});
     }
     dirty(doc) { return doc.content !== doc.saved; }
     unsaved() { return Array.from(this.documents.values()).filter(d => this.dirty(d)); }
@@ -139,6 +150,7 @@
       const content = doc.content;
       await this.api("PUT", this.projectUrl(doc.project) + "/files", {path: doc.path, content, encoding: "utf-8"});
       doc.saved = content;
+      this.notifyDraft({type: "saved", doc, content});
       doc.generated = await this.generateUi(doc.project, doc.path, content);
     }
     /** res/ui/<name>.ui.json was saved: write res/ui/<name>.html and ui_<name>.py next to the project entry, like
@@ -157,8 +169,14 @@
       for (const [rel, content] of Object.entries(F.outputs(spec, name))) {
         const target = root + rel, open = this.documents.get(this.key(target, project));
         if (open && this.dirty(open)) continue;
+        const before = open && {content: open.content, saved: open.saved};
         await this.api("PUT", this.projectUrl(project) + "/files", {path: target, content, encoding: "utf-8"});
-        if (open) { open.content = content; open.saved = content; }
+        // The generated PUT may finish after the user starts editing, closes the tab or saves another revision.
+        if (open && this.documents.get(this.key(target, project)) === open && open.saved === before.saved) {
+          if (open.content === before.content) open.content = content;
+          open.saved = content;
+          this.notifyDraft({type: "saved", doc: open, content});
+        }
         files.push(target);
       }
       return {files, error: ""};
@@ -198,11 +216,14 @@
         // Already gone on the device (deleted elsewhere): still drop the stale editor document.
         if (!/不存在|missing|404/.test(e.message)) throw e;
       }
+      this.notifyDraft({type: "remove", doc});
       this.documents.delete(this.key(doc.path, doc.project));
     }
     /** `recursive` deletes the folder with everything in it; otherwise the device refuses a non-empty one. */
     async removeFolder(path, project = this.project, recursive = false) {
-      return this.api("DELETE", this.projectUrl(project) + "/file?path=" + encodeURIComponent(path) + (recursive ? "&recursive=1" : ""));
+      const result = await this.api("DELETE", this.projectUrl(project) + "/file?path=" + encodeURIComponent(path) + (recursive ? "&recursive=1" : ""));
+      this.notifyDraft({type: "removeFolder", project, path});
+      return result;
     }
     /** Where `path` ends up after moving `from` to `to` (a file, or a folder with everything inside). */
     static movedPath(path, from, to) {
@@ -217,14 +238,17 @@
       if (src === "__init__.py" || src === "__init__.pyc") throw new Error("不能移动工程入口");
       if (dst.startsWith(src + "/")) throw new Error("不能把文件夹移动到它自己里面");
       await this.api("POST", this.projectUrl(project) + "/move", {from: src, to: dst});
+      const documents = [];
       for (const doc of Array.from(this.documents.values())) {
         if (doc.project !== project) continue;
         const next = EditorModel.movedPath(doc.path, src, dst);
         if (next === doc.path) continue;
+        documents.push({doc, oldPath: doc.path});
         this.documents.delete(this.key(doc.path, project));
         doc.path = next;
         this.documents.set(this.key(next, project), doc);
       }
+      this.notifyDraft({type: "move", project, from: src, to: dst, documents});
       return dst;
     }
     // ---- tabs ----
@@ -250,7 +274,10 @@
       for (let k = i - 1; k >= 0; k--) if (!closing.includes(tabs[k])) return tabs[k];
       return rest[0] || null;
     }
-    close(doc) { this.documents.delete(this.key(doc.path, doc.project)); }
+    close(doc) {
+      this.notifyDraft({type: "discard", doc});
+      this.documents.delete(this.key(doc.path, doc.project));
+    }
 
     // ---- project-wide search / replace ----
     static get MAX_UNDO_CHARS() { return 20 * 1024 * 1024; }

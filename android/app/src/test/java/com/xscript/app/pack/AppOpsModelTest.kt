@@ -65,6 +65,107 @@ class AppOpsModelTest {
     }
 
     @Test
+    fun aWithdrawnPolicyClosesTheCachedForcedPrompt() {
+        val cached = AppOpsModel.updatePrompt(upd(2), true)
+        val withdrawn = AppOpsModel.parseUpdate("""{"update":false,"force":false}""")
+        val decision = AppOpsModel.promptAfterCheck(cached, withdrawn, 1, server, 0, false)
+        assertEquals(AppOpsModel.PromptAction.NONE, decision.action)
+        assertNull(decision.update)
+        assertEquals(
+            AppOpsModel.PromptAction.SHOW_NOTICES,
+            AppOpsModel.promptAfterCheck(cached, withdrawn, 1, server, 0, true).action,
+        )
+    }
+
+    @Test
+    fun removingTheMinimumReplacesTheForcedPromptWithACancelableOffer() {
+        val cached = AppOpsModel.updatePrompt(upd(2), true)
+        val decision = AppOpsModel.promptAfterCheck(cached, upd(0), 1, server, 0, false)
+        assertEquals(AppOpsModel.PromptAction.SHOW_UPDATE, decision.action)
+        assertFalse(decision.update!!.force)
+        assertEquals(3, decision.update.latestCode)
+    }
+
+    @Test
+    fun anUnchangedOptionalDialogStaysOpenEvenAfterManualReopening() {
+        val optional = upd(0)
+        val shown = AppOpsModel.updatePrompt(optional, false)
+        // A separate response object with identical fields must not recreate the dialog,
+        // lose download progress or let an unseen notice replace a manually opened offer.
+        val refreshed = AppOpsModel.parseUpdate(optional.toJson())
+        val decision = AppOpsModel.promptAfterCheck(shown, refreshed, 1, server, 3, true)
+        assertEquals(AppOpsModel.PromptAction.KEEP_UPDATE, decision.action)
+        assertEquals(shown, decision.update)
+    }
+
+    @Test
+    fun anUnchangedForcedPolicyDoesNotRecreateTheDialog() {
+        val cached = upd(2)
+        val shown = AppOpsModel.updatePrompt(cached, true)
+        assertEquals(
+            AppOpsModel.PromptAction.KEEP_UPDATE,
+            AppOpsModel.promptAfterCheck(shown, AppOpsModel.parseUpdate(cached.toJson()), 1, server, 0, true).action,
+        )
+    }
+
+    @Test
+    fun policyChangesRefreshTheDisplayedVersionDetailsAndDownload() {
+        val cached = upd(2)
+        val shown = AppOpsModel.updatePrompt(cached, true)
+        val changes = mapOf(
+            "latest_version_code" to 4, "latest_version_name" to "v4", "min_version_code" to 3,
+            "url" to "https://example.com/new.apk", "sha256" to "abcd", "size" to 42, "notes" to "new notes",
+        )
+        for ((key, value) in changes) {
+            val fresh = AppOpsModel.parseUpdate(org.json.JSONObject(cached.toJson()).put(key, value).toString())
+            val decision = AppOpsModel.promptAfterCheck(shown, fresh, 1, server, 0, false)
+            assertEquals(key, AppOpsModel.PromptAction.SHOW_UPDATE, decision.action)
+            assertEquals(key, AppOpsModel.updatePrompt(fresh, true), decision.update)
+        }
+    }
+
+    @Test
+    fun aNewMinimumUpgradesAnOptionalPromptToForced() {
+        val shown = AppOpsModel.updatePrompt(upd(0), false)
+        val decision = AppOpsModel.promptAfterCheck(shown, upd(2), 1, server, 3, true)
+        assertEquals(AppOpsModel.PromptAction.SHOW_UPDATE, decision.action)
+        assertTrue(decision.update!!.force)
+    }
+
+    @Test
+    fun losingTheDownloadOrMeetingTheVersionRequirementClosesTheOldPrompt() {
+        val cached = AppOpsModel.updatePrompt(upd(2), true)
+        assertEquals(
+            AppOpsModel.PromptAction.NONE,
+            AppOpsModel.promptAfterCheck(cached, upd(2, url = ""), 1, server, 0, false).action,
+        )
+        assertEquals(
+            AppOpsModel.PromptAction.NONE,
+            AppOpsModel.promptAfterCheck(cached, upd(2), 3, server, 0, false).action,
+        )
+    }
+
+    @Test
+    fun newPromptsKeepForcedNoticeAndDismissedOptionalPriority() {
+        assertEquals(
+            AppOpsModel.PromptAction.SHOW_UPDATE,
+            AppOpsModel.promptAfterCheck(null, upd(2), 1, server, 3, true).action,
+        )
+        assertEquals(
+            AppOpsModel.PromptAction.SHOW_NOTICES,
+            AppOpsModel.promptAfterCheck(null, upd(0), 1, server, 0, true).action,
+        )
+        assertEquals(
+            AppOpsModel.PromptAction.NONE,
+            AppOpsModel.promptAfterCheck(null, upd(0), 1, server, 3, false).action,
+        )
+        assertEquals(
+            AppOpsModel.PromptAction.SHOW_UPDATE,
+            AppOpsModel.promptAfterCheck(null, upd(0), 1, server, 0, false).action,
+        )
+    }
+
+    @Test
     fun urlResolution() {
         assertEquals("http://10.0.2.2:8800/pub/app-update/apk?app=a", AppOpsModel.resolveUrl("http://10.0.2.2:8800/", "/pub/app-update/apk?app=a"))
         assertEquals("https://x.com/a.apk", AppOpsModel.resolveUrl(server, "https://x.com/a.apk"))

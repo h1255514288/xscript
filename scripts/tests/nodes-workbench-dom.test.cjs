@@ -17,6 +17,13 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
     const condition=(field,part,value)=>b.eval((field,part,value)=>{const row=document.querySelector('.node-condition[data-field="'+field+'"]');const e=row.querySelector(part==='enabled'?'input[type=checkbox]':part==='op'?':scope > select':':scope > input');part==='enabled'?e.checked=value:e.value=value;e.dispatchEvent(new Event(part==='value'?'input':'change'));},field,part,value);
     const code=()=>b.eval(()=>document.getElementById('node-code').value);
     const waitTree=()=>b.waitFor(()=>document.querySelectorAll('#node-tree .node-row').length>0&&!document.getElementById('node-take').disabled&&!document.getElementById('node-shot').hidden);
+    const waitForDraft=expected=>b.waitFor(async expected=>{
+      const status=await fetch('/status').then(r=>r.json()),scope=JSON.stringify([location.origin,status.device_id,status.app_id]);
+      const store=await EditorDrafts.openStore();
+      try{return (await store.list(scope,'nodes','__init__.py')).find(record=>record.content===expected)||false;}
+      finally{store.close();}
+    },8000,expected);
+    let handoffDraft, handoffBaseline;
     await b.goto(base+'/tools/ui/nodes.html');await waitTree();
     await t.test('separate page selects nodes from tree, screenshot and keyboard',async()=>{
       assert.equal(await b.eval(()=>!!document.getElementById('editor')),false);
@@ -44,6 +51,59 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
       await click('node-fit');await pick('1/0/3');
       assert.equal(await b.eval(()=>document.getElementById('node-zoom-value').textContent),'适应');
     });
+    await t.test('overlapping screenshot nodes and explicit family navigation expose enclosing layouts',async()=>{
+      await b.eval(()=>{const img=document.getElementById('node-shot'),r=img.getBoundingClientRect();img.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*540/1080,clientY:r.top+r.height*700/2400}));});
+      assert.equal(await b.eval(()=>document.getElementById('node-pick-panel').hidden),false);
+      assert.equal(await b.eval(()=>document.querySelectorAll('#node-pick-list button').length),3);
+      assert.match(await b.eval(()=>document.getElementById('node-pick-summary').textContent),/3 个重叠节点/);
+      await b.eval(()=>document.querySelectorAll('#node-pick-list button')[1].click());
+      assert.equal(await b.eval(()=>document.querySelector('#node-tree [aria-selected=true]').dataset.path),'1/0');
+      if(process.env.XS_NODE_ANALYSIS_SHOT) {
+        for (const [name,width,height] of [['light',1440,960],['dark',1280,900],['narrow',390,844]]) {
+          await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+          await b.eval(dark=>{localStorage.setItem('xs-theme',dark?'dark':'light');XS.theme.apply();document.querySelector('.node-detail-scroll').scrollTop=0;},name==='dark');
+          assert.equal(await b.eval(()=>document.documentElement.scrollWidth<=innerWidth+1),true,name+' analysis no overflow');
+          const shot=await b.cmd('Page.captureScreenshot',{format:'png'});
+          fs.writeFileSync(process.env.XS_NODE_ANALYSIS_SHOT.replace(/\.png$/,'-'+name+'.png'),Buffer.from(shot.data,'base64'));
+          if(name==='narrow') {
+            await b.eval(()=>document.querySelector('.node-family').scrollIntoView({block:'start'}));
+            const detail=await b.cmd('Page.captureScreenshot',{format:'png'});
+            fs.writeFileSync(process.env.XS_NODE_ANALYSIS_SHOT.replace(/\.png$/,'-narrow-detail.png'),Buffer.from(detail.data,'base64'));
+            await b.eval(()=>window.scrollTo(0,0));
+          }
+        }
+        await b.cmd('Emulation.clearDeviceMetricsOverride',{});
+      }
+      assert.equal(await b.eval(()=>document.getElementById('node-child').disabled),false);
+      await click('node-child');assert.equal(await b.eval(()=>document.querySelector('#node-tree [aria-selected=true]').dataset.path),'1/0/0');
+      assert.equal(await b.eval(()=>document.getElementById('node-previous').disabled),true);
+      await click('node-next');assert.equal(await b.eval(()=>document.querySelector('#node-tree [aria-selected=true]').dataset.path),'1/0/1');
+      await click('node-previous');await click('node-parent');
+      assert.equal(await b.eval(()=>document.querySelector('#node-tree [aria-selected=true]').dataset.path),'1/0');
+      await pick('1/0/3');assert.equal(await b.eval(()=>document.getElementById('node-pick-panel').hidden),true);
+    });
+    await t.test('frozen tree preview counts all matches, locates without editing and never calls eval',async()=>{
+      await b.eval(()=>{window.__previewFetch=window.fetch;window.__previewRequests=[];window.fetch=(url,opts)=>{window.__previewRequests.push(String(url));return window.__previewFetch(url,opts);};});
+      assert.match(await b.eval(()=>document.getElementById('node-preview-summary').textContent),/本快照匹配 1 个节点/);
+      await condition('text','enabled',false);await condition('clickable','enabled',false);
+      await condition('type','enabled',true);await condition('type','op','contains');await condition('type','value','View');
+      assert.match(await b.eval(()=>document.getElementById('node-preview-summary').textContent),/本快照匹配 3 个节点 · 选择器有歧义/);
+      assert.equal(await b.eval(()=>document.querySelectorAll('#node-preview-list button').length),3);
+      const original=await code();await change('node-filter','hidden','input');
+      await b.eval(()=>document.querySelectorAll('#node-preview-list button')[2].click());
+      assert.equal(await b.eval(()=>document.getElementById('node-filter').value),'');
+      assert.equal(await code(),original,'preview location preserves the selected query');
+      assert.equal(await b.eval(()=>!!document.querySelector('#node-tree .located')),true);
+      await condition('type','op','regex');await condition('type','value','(?i).*view');
+      assert.match(await b.eval(()=>document.getElementById('node-preview-note').textContent),/Python 正则/);
+      assert.equal(await b.eval(()=>document.querySelectorAll('#node-preview-list button').length),0);
+      await click('node-reset');await change('node-relation','parent');
+      assert.match(await b.eval(()=>document.getElementById('node-preview-note').textContent),/关系定位/);
+      await change('node-kind','xpath');assert.match(await b.eval(()=>document.getElementById('node-preview-note').textContent),/XPath/);
+      await change('node-kind','find');await click('node-reset');
+      assert.deepEqual(await b.eval(()=>window.__previewRequests),[],'editing and locating frozen matches send no device HTTP');
+      await b.eval(()=>{window.fetch=window.__previewFetch;});
+    });
     await t.test('search, folding, full tree, refresh and stable alternatives',async()=>{
       await click('node-collapse');assert.equal(await b.eval(()=>document.querySelectorAll('#node-tree .node-row').length),2);await click('node-expand');
       await change('node-filter','登录','input');assert.equal(await b.eval(()=>document.querySelectorAll('#node-tree .node-row').length),3);
@@ -55,6 +115,8 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
     });
     await b.eval(()=>{window.__realFetch=window.fetch;window.__sent=[];window.__reply={ok:true,result:'[["other",0,0,50,50],["1/0/3",80,980,1000,1110]]'};window.fetch=(url,opts)=>String(url)==='/eval'?(window.__sent.push(JSON.parse(opts.body)),Promise.resolve(new Response(JSON.stringify(window.__reply)))):window.__realFetch(url,opts);});
     await t.test('regex generation, copy and online test use the same conditions',async()=>{
+      await b.eval(()=>{const img=document.getElementById('node-shot'),r=img.getBoundingClientRect();img.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*540/1080,clientY:r.top+r.height*1000/2400}));});
+      assert.equal(await b.eval(()=>document.getElementById('node-pick-panel').hidden),false);
       await condition('text','op','regex');await condition('text','value','(?i).*登录.*');await condition('clickable','enabled',false);
       assert.match(await code(),/\.regex\(\)\.text\('\(\?i\)\.\*登录\.\*'\)\.regex\(False\)/);
       await b.eval(()=>{const copy=XS.copy;XS.copy=text=>window.__copied=text;document.getElementById('node-copy').click();XS.copy=copy;});assert.equal(await b.eval(()=>window.__copied),await code());
@@ -62,6 +124,7 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
       assert.equal(await b.eval(()=>window.__selector),"node.Selector().regex().text('(?i).*登录.*').regex(False)");
       await b.eval(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true})));
       await b.waitFor(()=>/匹配 2 个/.test(document.getElementById('node-try-result').textContent));assert.equal(await b.eval(()=>document.querySelectorAll('#node-hits .node-hit').length),2);
+      assert.equal(await b.eval(()=>document.getElementById('node-pick-panel').hidden),true,'online test screenshot never retains old tree candidates');
       assert.equal(await b.eval(()=>document.getElementById('node-match-count').textContent),'2 个');
       assert.equal(await b.eval(()=>document.getElementById('node-only-matches').checked),true);
       assert.equal(await b.eval(()=>document.querySelectorAll('#node-tree .node-row').length),3);
@@ -156,7 +219,8 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
     });
     await t.test('IDE opens a new tab and only that tab may insert at the caret',async()=>{
       await fetch(base+'/projects/nodes',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-      await fetch(base+'/projects/nodes/files',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:[{path:'__init__.py',content:'import time\n\ndef main():\n    \n    time.sleep(1)\n'}]})});
+      handoffBaseline='import time\n\ndef main():\n    \n    time.sleep(1)\n';
+      await fetch(base+'/projects/nodes/files',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:[{path:'__init__.py',content:handoffBaseline}]})});
       await b.goto(base+'/tools/ui/editor.html?project=nodes&file=__init__.py');await b.waitFor(()=>!document.getElementById('editor').disabled);assert.equal(await b.eval(()=>!!document.getElementById('node-panel')),false);
       await b.eval(()=>{const open=window.open.bind(window);window.open=(...args)=>(window.__nodes=open(...args));});
       const point=await b.eval(()=>{const r=document.getElementById('node-toggle').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};});
@@ -165,7 +229,44 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
       await b.waitFor(()=>!!window.__nodes?.document.querySelector('#node-tree [data-path="1/0/3"]'));
       await b.eval(()=>{const e=document.getElementById('editor'),at=e.value.indexOf('    \n')+4;e.setSelectionRange(at,at);window.__nodes.document.querySelector('#node-tree [data-path="1/0/3"]').click();window.__nodes.document.getElementById('node-insert').click();});await b.waitFor(()=>document.getElementById('editor').value.includes("hit = node.Selector().text('登录')"));
       assert.equal(await b.eval(()=>document.getElementById('editor').value),"import time\nfrom xscript.android import node\n\ndef main():\n    hit = node.Selector().text('登录').clickable().find(timeout=5)\n    time.sleep(1)\n");
+      const header='#!/usr/bin/env python\n"""Automation project."""\nfrom __future__ import (\n    annotations,\n)\nfrom os import (\n    path,\n)\n\ndef main():\n    \n    pass\n';
+      await b.eval(source=>{const e=document.getElementById('editor');e.value=source;e.dispatchEvent(new Event('input'));const at=e.value.indexOf('    \n')+4;e.setSelectionRange(at,at);window.__nodes.document.getElementById('node-insert').click();},header);
+      const expected=header.replace('\n\ndef main()',"\nfrom xscript.android import node\n\ndef main()").replace('    \n',"    hit = node.Selector().text('登录').clickable().find(timeout=5)\n");
+      await b.eval(expected=>{window.__expectedNodeInsertion=expected;},expected);
+      await b.waitFor(()=>document.getElementById('editor').value===window.__expectedNodeInsertion);
+      assert.equal(await b.eval(()=>document.getElementById('editor').value),expected,'cross-tab insertion preserves the docstring, future imports and multiline imports');
+      assert.equal((await waitForDraft(expected)).base,handoffBaseline,'the complete inserted Python is backed up against the unchanged device file');
+      const expression='from xscript.android import action; choose = lambda: (action, node)\n\ndef main():\n    \n    pass\n';
+      const expressionExpected=expression.replace('\n\ndef main()',"\nfrom xscript.android import node\n\ndef main()").replace('    \n',"    hit = node.Selector().text('登录').clickable().find(timeout=5)\n");
+      await b.eval((source,expected)=>{const e=document.getElementById('editor');e.value=source;e.dispatchEvent(new Event('input'));const at=e.value.indexOf('    \n')+4;e.setSelectionRange(at,at);window.__expectedNodeInsertion=expected;window.__nodes.document.getElementById('node-insert').click();},expression,expressionExpected);
+      await b.waitFor(()=>document.getElementById('editor').value===window.__expectedNodeInsertion);
+      assert.equal(await b.eval(()=>document.getElementById('editor').value),expressionExpected,'an expression mentioning node cannot suppress the required import');
+      handoffDraft=await waitForDraft(expressionExpected);
+      assert.equal(handoffDraft.base,handoffBaseline);
       await b.eval(()=>{window.__beforeSpoof=document.getElementById('editor').value;window.postMessage({type:'xscript:insert-node',token:new URL(window.__nodes.location).searchParams.get('editor'),code:'WRONG',imports:[]},location.origin);});await b.eval(()=>new Promise(resolve=>setTimeout(resolve,50)));assert.equal(await b.eval(()=>document.getElementById('editor').value===window.__beforeSpoof),true);await b.eval(()=>window.__nodes.close());
+    });
+    await t.test('node-inserted Python survives refresh and recovers locally without writing the device',async()=>{
+      assert.ok(handoffDraft,'the preceding handoff committed a native IndexedDB draft');
+      await b.eval(()=>XS._leaving=true);
+      await b.goto(base+'/tools/ui/editor.html?project=nodes&file=__init__.py');
+      await b.waitFor(()=>!document.getElementById('editor').disabled&&!/等待设备身份/.test(document.getElementById('draft-status').textContent));
+      assert.equal(await b.eval(()=>document.getElementById('editor').value),handoffBaseline,'refresh loads the original device version');
+      await b.eval(()=>{window.__draftRecoveryCalls=[];const original=fetch;window.fetch=(url,options={})=>{__draftRecoveryCalls.push({url:String(url),method:options.method||'GET'});return original(url,options);};document.getElementById('drafts').click();});
+      await b.waitFor(()=>!document.querySelector('.drafts-backdrop').hidden&&!document.querySelector('.drafts-panel [data-a="close"]').disabled);
+      await b.eval(id=>{const card=Array.from(document.querySelectorAll('.drafts-card')).find(card=>card.dataset.id===id);if(!card)throw Error('missing inserted-code draft');card.querySelector('button').click();},handoffDraft.id);
+      await b.waitFor(()=>!document.querySelector('.drafts-panel [data-a="close"]').disabled&&!document.querySelector('[data-a="restore"]').disabled);
+      assert.deepEqual(await b.eval(()=>[document.querySelector('[data-part="backup"]').value,document.querySelector('[data-part="remote"]').value]),[handoffDraft.content,handoffBaseline]);
+      assert.match(await b.eval(()=>document.querySelector('[data-part="comparison"]').textContent),/基线一致/);
+      await b.eval(()=>document.querySelector('[data-a="restore"]').click());
+      await b.waitFor(()=>!!document.querySelector('.xs-dialog-backdrop'));
+      await b.eval(()=>document.querySelector('.xs-dialog [data-a="ok"]').click());
+      await b.waitFor(()=>!document.querySelector('.xs-dialog-backdrop')&&!document.querySelector('.drafts-panel [data-a="close"]').disabled);
+      assert.equal(await b.eval(()=>document.getElementById('editor').value),handoffDraft.content,'recovery retains the required import and all inserted code');
+      assert.equal(await b.eval(()=>document.getElementById('save').disabled),false,'recovered code still requires a manual device save');
+      assert.equal(await b.eval(()=>__draftRecoveryCalls.some(call=>call.method!=='GET')),false,'preview and restore make no device writes or eval calls');
+      assert.equal((await fetch(base+'/projects/nodes/file?path=__init__.py').then(r=>r.json())).content,handoffBaseline);
+      assert.equal(await b.eval(async()=>{const record=await fetch('/status').then(r=>r.json()),scope=JSON.stringify([location.origin,record.device_id,record.app_id]);const store=await EditorDrafts.openStore();try{return(await store.list(scope,'nodes','__init__.py')).some(record=>record.reason==='before-restore'&&record.content===document.querySelector('[data-part="remote"]').value);}finally{store.close();}}),true,'recovery preserves the previous editor buffer');
+      await b.eval(()=>document.querySelector('.drafts-panel [data-a="close"]').click());
     });assert.deepEqual(b.errors,[]);
   }finally{if(b)await b.close();mock.child.kill();}
 });

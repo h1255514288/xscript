@@ -1,0 +1,12 @@
+.oss-settings { width: 100%; max-width: 980px; }
+.oss-notice, .oss-effective { margin-bottom: 16px; }
+.oss-settings .ant-descriptions-item-content,
+.oss-settings .ant-alert-description { overflow-wrap: anywhere; }
+.oss-effective .ant-descriptions-item-label { width: 150px; }
+.oss-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.oss-field-grid > * { min-width: 0; }
+.oss-test-note { margin: 12px 0 0 !important; }
+@media (max-width: 640px) {
+  .oss-field-grid { grid-template-columns: minmax(0, 1fr); }
+  .oss-effective .ant-descriptions-item-label { width: 100px; }
+}

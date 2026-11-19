@@ -30,7 +30,11 @@ object PermissionKeys {
 
     fun normalize(key: String): String = aliases[key.trim()] ?: key.trim()
 
-    fun runtimeBatch(key: String): Array<String> = if (key == "android.permission.ACCESS_FINE_LOCATION") {
-        arrayOf("android.permission.ACCESS_COARSE_LOCATION", key)
-    } else arrayOf(key)
+    fun runtimeBatch(key: String): Array<String> = runtimeBatch(key, Int.MAX_VALUE)
+
+    fun runtimeBatch(key: String, sdk: Int): Array<String> = when (key) {
+        "android.permission.ACCESS_FINE_LOCATION" -> arrayOf("android.permission.ACCESS_COARSE_LOCATION", key)
+        "manage_storage" -> StoragePolicy.runtimePermissions(sdk).toTypedArray()
+        else -> arrayOf(key)
+    }
 }

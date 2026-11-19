@@ -23,7 +23,16 @@ if [ -z "${XSCRIPT_BUILD_PYTHON:-}" ]; then
 fi
 export XSCRIPT_BUILD_PYTHON
 
-printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$ROOT/android/local.properties"
+# Java properties treat backslashes as escapes. Escape the value rather than the
+# generated file so Windows paths (including spaces) survive Gradle's reader.
+sdk_dir_property="${ANDROID_HOME//\\/\\\\}"
+sdk_dir_property="${sdk_dir_property//:/\\:}"
+sdk_dir_property="${sdk_dir_property//=/\\=}"
+sdk_dir_property="${sdk_dir_property// /\\ }"
+sdk_dir_property="${sdk_dir_property//$'\t'/\\t}"
+sdk_dir_property="${sdk_dir_property//$'\r'/\\r}"
+sdk_dir_property="${sdk_dir_property//$'\n'/\\n}"
+printf 'sdk.dir=%s\n' "$sdk_dir_property" > "$ROOT/android/local.properties"
 cd "$ROOT/android"
 # backend/xscript_pack.py sets XSCRIPT_GRADLE_TASK=:app:assembleRelease for signed builds.
 # Chaquopy's pip resolves against chaquo.com; when that index times out (it did for minutes at a time on CI) the build

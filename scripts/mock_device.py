@@ -40,7 +40,9 @@ def _make_png(width=24, height=48):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-PNG = _make_png()
+# The unscaled /screen image must share /status and /ui-tree pixel coordinates.
+# Keep the separate 1x1 SNAP_PNG fixture for snapshot/vision contract tests.
+PNG = _make_png(1080, 2400)
 
 
 def _mock_login_root(mode):

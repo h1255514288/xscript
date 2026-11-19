@@ -31,21 +31,25 @@
    <div class="node-screen-scroll"><div class="node-frame"><img id="node-shot" alt="设备截图，点击选择节点" hidden><div id="node-all-boxes"></div><div id="node-box" class="node-box" hidden></div><div id="node-hover-box" class="node-hover-box" hidden></div><div id="node-hits"></div></div></div>
    <p id="node-shot-note" class="node-empty" hidden>没有截图，请在手机上授权屏幕截取。仍可从节点树选择。</p>
    <p id="node-hover-note" class="node-condition-help">悬停预览节点，点击选取；测试截图可点选匹配结果。</p>
+   <section id="node-pick-panel" class="node-pick-panel" aria-label="画面重叠节点" hidden><strong id="node-pick-summary"></strong><p class="node-condition-help">同一位置可有文字、按钮和布局容器；选择要分析的层级。</p><ol id="node-pick-list" aria-label="此位置的节点"></ol></section>
   </section>
   <div class="node-resizer" id="node-resize-screen" role="separator" aria-label="设备画面宽度" aria-orientation="vertical" tabindex="0"></div>
   <section class="node-tree-pane" aria-label="节点树浏览">
    <div class="node-pane-heading"><input id="node-filter" type="search" placeholder="搜索文字 / ID / 描述 / 类名" aria-label="筛选节点" autocomplete="off"><span id="node-tree-count" class="node-count" aria-live="polite">0</span><button id="node-expand" type="button" title="展开全部节点">展开</button><button id="node-collapse" type="button" title="折叠全部节点">折叠</button></div>
    <select id="node-recent" aria-label="最近选过的节点"></select>
    <label id="node-result-filter" hidden><input id="node-only-matches" type="checkbox"> 只看本次匹配结果（含父级）<span id="node-match-count" class="node-count"></span></label>
+   <div id="node-location-filter" class="node-location-filter" role="status" hidden><span id="node-location-path"></span><button id="node-location-clear" type="button">返回全树</button></div>
    <div id="node-tree" class="node-tree" role="tree" aria-label="节点树"></div>
   </section>
   <div class="node-resizer" id="node-resize-detail" role="separator" aria-label="属性面板宽度" aria-orientation="vertical" tabindex="0"></div>
   <aside class="node-detail" aria-label="属性与选择器">
    <div class="node-pane-heading"><strong>属性与选择器</strong><span id="node-selected-name"></span></div>
    <nav id="node-breadcrumb" aria-label="所选节点的父级路径"></nav>
+   <div class="node-family" role="group" aria-label="布局层级导航"><button id="node-parent" type="button" disabled>父节点</button><button id="node-child" type="button" disabled>首个子节点</button><button id="node-previous" type="button" disabled>上一兄弟</button><button id="node-next" type="button" disabled>下一兄弟</button><span id="node-family-position" class="node-condition-help"></span></div>
    <div class="node-detail-scroll">
     <details class="node-properties"><summary>查看全部节点属性</summary><dl id="node-attrs" class="node-attrs"></dl></details>
     <div class="node-code-row"><label for="node-kind">生成</label><select id="node-kind"></select></div>
+    <section id="node-preview" class="node-preview" aria-label="本快照匹配预览" hidden><strong id="node-preview-summary" role="status" aria-live="polite"></strong><p id="node-preview-note" class="node-condition-help"></p><ol id="node-preview-list" aria-label="快照匹配节点"></ol><nav id="node-preview-pager" class="node-preview-pager" aria-label="快照匹配分页" hidden><button id="node-preview-previous" type="button" disabled>上一页</button><span id="node-preview-range" role="status" aria-live="polite"></span><button id="node-preview-next" type="button" disabled>下一页</button></nav></section>
     <div id="node-condition-layout" class="node-condition-layout" aria-label="属性排列方式"><button id="node-layout-grouped" type="button" aria-pressed="true">按模块</button><button id="node-layout-custom" type="button" aria-pressed="false">自定义顺序</button><button id="node-layout-reset" type="button" hidden>恢复默认顺序</button></div>
     <fieldset id="node-criteria" class="node-criteria" hidden><legend>匹配条件 · 勾选项同时满足</legend><div id="node-conditions"></div><p class="node-condition-help">正则使用 Python 整段匹配，如 <code>.*登录.*</code>；忽略大小写用 <code>(?i)login</code>。包含按普通文字匹配。</p></fieldset>
     <label id="node-xpath-wrap" hidden>XPath <input id="node-xpath" type="text" spellcheck="false" placeholder="//TextView[@text='登录']"></label>

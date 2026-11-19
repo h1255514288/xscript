@@ -3,7 +3,7 @@
 (function () {
   const PLUGINS = (window.XS_PLUGINS = window.XS_PLUGINS || []);
   const H = () => window.XS_COLOR_HELPERS;
-  const fmt = (v) => String(Math.round(v * 1000) / 1000);
+  const fmt = (v) => String(v);
   const pyList = (r) => "[" + r.join(", ") + "]";
 
   // ------------------------------------------------------------ 找图
@@ -22,6 +22,8 @@
     results: null,     // {hits: [{tpl, rect, center_x, center_y, confidence}], ms}
   };
   let tplSeq = 0;
+  let loadGeneration = 0;
+  let testGeneration = 0;
 
   const safeName = (s) => String(s || "").trim().replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^\.+/, "");
 
@@ -36,18 +38,31 @@
 
   /** Rebuild a thumbnail by cropping the template's snapshot (fetched once per snapshot). */
   const thumbCache = new Map();
-  async function rebuildThumb(t) {
-    let p = thumbCache.get(t.snapId);
-    if (!p) {
-      p = XS.loadPixels("/tools/snapshots/" + encodeURIComponent(t.snapId) + ".png");
-      thumbCache.set(t.snapId, p);
+  async function rebuildThumb(t, host, pixels) {
+    let px;
+    if (pixels) {
+      if (!pixels.has(t.snapId)) throw new Error("missing source image");
+      px = await pixels.get(t.snapId);
+    } else if (host && host.snapshotPixels) {
+      px = await host.snapshotPixels(t.snapId);
+    } else {
+      let pending = thumbCache.get(t.snapId);
+      if (!pending) {
+        pending = XS.loadPixels("/tools/snapshots/" + encodeURIComponent(t.snapId) + ".png");
+        thumbCache.set(t.snapId, pending);
+        pending.catch(() => thumbCache.delete(t.snapId));
+      }
+      px = await pending;
     }
-    const px = await p;
+    if (!px || t.rect.some((n) => !Number.isInteger(n)) || t.rect[0] < 0 || t.rect[1] < 0
+        || t.rect[2] > px.width || t.rect[3] > px.height || t.rect[2] <= t.rect[0] || t.rect[3] <= t.rect[1]) {
+      throw new Error("bad template bounds");
+    }
     const c = document.createElement("canvas");
     c.width = t.rect[2] - t.rect[0];
     c.height = t.rect[3] - t.rect[1];
     c.getContext("2d").drawImage(px.canvas, t.rect[0], t.rect[1], c.width, c.height, 0, 0, c.width, c.height);
-    t.thumb = c.toDataURL("image/png");
+    return c.toDataURL("image/png");
   }
 
   PLUGINS.push({
@@ -55,15 +70,24 @@
     name: "找图",
     icon: "image",
     saveState: fiPersist.saveState,
-    loadState(s) {
+    async loadState(s, { pixels } = {}) {
+      const generation = ++loadGeneration;
+      ++testGeneration;
       fiPersist.loadState(s);
-      fi.tpls = (Array.isArray(fi.tpls) ? fi.tpls : []).filter((t) => t && t.snapId && Array.isArray(t.rect) && t.rect.length === 4 && t.name);
+      fi.results = null;
+      fi.tpls = (Array.isArray(fi.tpls) ? fi.tpls : []).filter((t) => t && t.snapId && Array.isArray(t.rect) && t.rect.length === 4 && t.name)
+        .map((t) => ({ snapId: t.snapId, rect: t.rect.slice(), name: t.name, saved: pixels ? null : t.saved || null }));
       tplSeq = fi.tpls.reduce((m, t) => Math.max(m, Number((/^img_(\d+)\.png$/.exec(t.name) || [])[1]) || 0), 0);
-      // Templates whose snapshot is gone cannot be tested; drop them quietly.
-      Promise.all(fi.tpls.map((t) => rebuildThumb(t).then(() => true, () => false))).then((ok) => {
-        fi.tpls = fi.tpls.filter((_, i) => ok[i]);
-        if (this.host) this.render();
-      });
+      if (this.host) this.render();
+      await Promise.all(fi.tpls.map(async (t) => {
+        try {
+          const thumb = await rebuildThumb(t, this.host, pixels);
+          if (generation === loadGeneration && fi.tpls.includes(t)) t.thumb = thumb;
+        } catch {
+          if (generation === loadGeneration && fi.tpls.includes(t)) t.missingError = "来源图片不可用，请重新打开含图片的资产文件或重新添加模板";
+        }
+      }));
+      if (generation === loadGeneration && this.host) this.render();
     },
 
     mount(panel, host) {
@@ -97,7 +121,7 @@
       this.q = q;
       this.codeCtl = ui.code(q('[data-part="code"]'), (style) => this.code(style));
       // The selection is the template here, so the search range is only set explicitly.
-      const rectRow = ui.rectRow(panel, fi, "rect", () => this.codeCtl.update(), "fi-rect", "全屏（点右侧按钮使用选区）");
+      const rectRow = ui.rectRow(panel, fi, "rect", () => this.settingsChanged(), "fi-rect", "全屏（点右侧按钮使用选区）");
       q('[data-part="rect"]').outerHTML = rectRow.html;
       this.rectCtl = rectRow.bind();
 
@@ -107,11 +131,11 @@
       conf.oninput = () => {
         fi.confidence = ui.num(conf.value, 0.5, 1, 0.9);
         q("#fi-conf-v").textContent = fmt(fi.confidence);
-        this.codeCtl.update();
+        this.settingsChanged();
       };
-      q("#fi-rgb").onchange = (e) => ((fi.rgb = e.target.value === "1"), this.codeCtl.update());
-      q("#fi-ori").onchange = (e) => ((fi.ori = Number(e.target.value)), this.codeCtl.update());
-      q("#fi-all").onchange = (e) => ((fi.all = e.target.value === "1"), this.codeCtl.update());
+      q("#fi-rgb").onchange = (e) => ((fi.rgb = e.target.value === "1"), this.settingsChanged());
+      q("#fi-ori").onchange = (e) => ((fi.ori = Number(e.target.value)), this.settingsChanged());
+      q("#fi-all").onchange = (e) => ((fi.all = e.target.value === "1"), this.settingsChanged());
       const smin = q("#fi-smin");
       const smax = q("#fi-smax");
       smin.value = fi.scaleMin;
@@ -123,13 +147,13 @@
       q("#fi-scale").onchange = (e) => {
         fi.scale = e.target.value === "1";
         scaleVis();
-        this.codeCtl.update();
+        this.settingsChanged();
       };
       const scaleIn = () => {
         fi.scaleMin = ui.num(smin.value, 0.1, 5, 0.5);
         fi.scaleMax = ui.num(smax.value, 0.1, 5, 2);
         if (fi.scaleMax < fi.scaleMin) [fi.scaleMin, fi.scaleMax] = [fi.scaleMax, fi.scaleMin];
-        this.codeCtl.update();
+        this.settingsChanged();
       };
       smin.oninput = scaleIn;
       smax.oninput = scaleIn;
@@ -147,25 +171,36 @@
         fi.results = null;
         this.render();
       };
-      this.loadProjects(false);
+      if (host.tab?.local) {
+        fi.project = "";
+        q("#fi-project").innerHTML = '<option value="">点击刷新并选择目标工程</option>';
+      } else this.loadProjects(false);
       this.render();
     },
 
+    settingsChanged() {
+      this.clearResults();
+      this.codeCtl.update();
+    },
+
     unmount() {
+      ++testGeneration;
       this.host = null;
     },
 
     async loadProjects(refresh) {
-      const list = await this.host.getProjects(refresh);
-      if (!this.host) return;
+      const host = this.host, tab = host.tab;
+      const list = await host.getProjects(refresh);
+      if (this.host !== host || host.tab !== tab) return;
       const sel = this.q("#fi-project");
-      sel.innerHTML = list.length ? "" : '<option value="">设备上没有工程</option>';
+      sel.innerHTML = tab?.local ? '<option value="">选择目标工程</option>' : list.length ? "" : '<option value="">设备上没有工程</option>';
       list.forEach((n) => {
         const o = document.createElement("option");
         o.value = o.textContent = n;
         sel.appendChild(o);
       });
-      if (list.includes(fi.project)) sel.value = fi.project;
+      if (tab?.local) fi.project = sel.value = "";
+      else if (list.includes(fi.project)) sel.value = fi.project;
       else fi.project = list[0] || "";
       if (refresh) XS.toast("已刷新工程列表（" + list.length + " 个）");
     },
@@ -219,14 +254,15 @@
       }
       fi.tpls.forEach((t, i) => {
         const el = document.createElement("div");
-        el.className = "tpl" + (t.saved ? " saved" : "");
+        el.className = "tpl" + (t.saved ? " saved" : "") + (t.missingError ? " bad" : "");
         el.innerHTML = '<img alt=""><button type="button" class="name"></button><span class="meta"></span>' +
           '<button type="button" class="del">' + XS.icon("x") + "</button>";
         if (t.thumb) el.querySelector("img").src = t.thumb;
         el.querySelector("img").alt = t.name;
         el.querySelector(".name").textContent = t.name;
         el.querySelector(".name").title = "重命名 " + t.name;
-        el.querySelector(".meta").textContent = t.saved ? "已保存" : t.rect[2] - t.rect[0] + "×" + (t.rect[3] - t.rect[1]);
+        el.querySelector(".meta").textContent = t.missingError ? "来源图片不可用" : t.saved ? "已保存" : t.rect[2] - t.rect[0] + "×" + (t.rect[3] - t.rect[1]);
+        if (t.missingError) el.querySelector(".meta").title = t.missingError;
         el.querySelector(".del").setAttribute("aria-label", "删除模板 " + t.name);
         el.querySelector(".del").onclick = () => {
           fi.tpls.splice(i, 1);
@@ -255,35 +291,73 @@
     async saveAll() {
       if (!fi.tpls.length) throw new Error("先添加模板");
       if (!fi.project) throw new Error("设备上没有工程，先在 XScript 中创建或导入一个工程");
-      for (const t of fi.tpls) {
-        const out = await XS.api("POST", "/tools/snapshots/" + encodeURIComponent(t.snapId) + "/crop", {
-          rect: t.rect, project: fi.project, path: "res/img/" + t.name,
-        });
+      const host = this.host;
+      const project = fi.project;
+      const templates = fi.tpls.slice();
+      const signatureOf = () => JSON.stringify({ ...this.saveState(), tpls: fi.tpls.map((t) => ({ snapId: t.snapId, name: t.name, rect: t.rect })) });
+      const signature = signatureOf();
+      const current = () => this.host === host && fi.project === project && signatureOf() === signature;
+      for (const t of templates) {
+        if (t.missingError) throw new Error(t.name + "：" + t.missingError);
+        if (!safeName(t.name) || safeName(t.name) !== t.name || !/\.png$/i.test(t.name)) throw new Error("模板文件名无效");
+        const path = "res/img/" + t.name;
+        const listing = await XS.api("GET", "/projects/" + encodeURIComponent(project) + "/files");
+        if (!current()) return;
+        if (!Array.isArray(listing.files) || listing.files.some((f) => !f || typeof f.path !== "string")) throw new Error("无法检查目标文件，尚未保存模板");
+        if ((listing.dirs || []).includes(path)) throw new Error("模板目标是文件夹，请重命名模板");
+        if (listing.files.some((f) => f.path === path)) {
+          if (!await XS.confirm("覆盖已有模板？", project + "/" + path + " 已存在，保存将覆盖该文件。", { danger: true, okText: "覆盖" })) return;
+          if (!current()) return;
+        }
+        const snapshot = await host.templateSnapshot(t.snapId);
+        if (!current()) return;
+        let out;
+        try {
+          out = await XS.api("POST", "/tools/snapshots/" + encodeURIComponent(snapshot) + "/crop", {
+            rect: t.rect.slice(), project, path,
+          });
+        } catch (e) {
+          if (/missing (?:template )?snapshot/.test(e.message)) {
+            host.invalidateSnapshot?.(t.snapId);
+            throw new Error("设备临时截图已清理，请重新截图，或再次保存并确认重新上传本地资产");
+          }
+          throw e;
+        }
+        if (!current()) return;
         t.saved = out.project + ":" + out.path;
       }
-      XS.toast("已保存 " + fi.tpls.length + " 张模板到 " + fi.project + "/res/img/", "ok");
+      XS.toast("已保存 " + templates.length + " 张模板到 " + project + "/res/img/", "ok");
       this.render();
     },
 
     async test() {
       if (!fi.tpls.length) throw new Error("先框选区域并添加为模板");
+      const host = this.host, tab = host.tab;
+      const settings = this.saveState();
+      const signature = JSON.stringify(settings), generation = ++testGeneration;
+      const current = () => generation === testGeneration && this.host === host && host.tab === tab && JSON.stringify(this.saveState()) === signature;
+      fi.results = null;
+      this.renderResults();
       const hits = [];
       let ms = 0;
-      for (const t of fi.tpls) {
-        const out = await this.host.vision({
+      for (const t of settings.tpls) {
+        const original = fi.tpls.find((item) => item.snapId === t.snapId && item.name === t.name);
+        if (original?.missingError) throw new Error(t.name + "：" + original.missingError);
+        const out = await host.vision({
           op: "find_image",
           template_snapshot: t.snapId,
           template_rect: t.rect,
-          rect: fi.rect,
-          confidence: fi.confidence,
-          rgb: fi.rgb,
-          ori: fi.ori,
-          maxcnt: fi.all ? 20 : 1,
-          scale_range: fi.scale ? [fi.scaleMin, fi.scaleMax] : null,
-        });
+          rect: settings.rect,
+          confidence: settings.confidence,
+          rgb: settings.rgb,
+          ori: settings.ori,
+          maxcnt: settings.all ? 20 : 1,
+          scale_range: settings.scale ? [settings.scaleMin, settings.scaleMax] : null,
+        }, tab);
+        if (!current()) return;
         ms += out.ms;
         out.hits.forEach((h) => hits.push(Object.assign({ tpl: t.name }, h)));
-        if (!fi.all && out.hits.length) break;
+        if (!settings.all && out.hits.length) break;
       }
       fi.results = { hits, ms };
       this.renderResults();
@@ -292,11 +366,13 @@
     },
 
     clearResults() {
+      ++testGeneration;
       fi.results = null;
-      if (this.host) this.renderResults();
+      if (this.host) { this.renderResults(); this.host.redraw(); }
     },
 
     onTab() {
+      ++testGeneration;
       fi.results = null;
       if (this.host) this.render();
     },
@@ -333,30 +409,19 @@
 
     code(style) {
       const names = fi.tpls.length ? fi.tpls.map((t) => JSON.stringify(t.name)) : ['"模板.png"'];
-      const img = "R.img(" + names.join(", ") + ")";
-      let p = img + (fi.rect ? ", rect=" + pyList(fi.rect) : "");
+      let p = "template" + (fi.rect ? ", rect=" + pyList(fi.rect) : "");
       if (fi.confidence !== 0.9) p += ", confidence=" + fmt(fi.confidence);
       if (fi.rgb) p += ", rgb=True";
       const scale = fi.scale ? ", scale_range=(" + fmt(fi.scaleMin) + ", " + fmt(fi.scaleMax) + ")" : "";
       const note = fi.tpls.some((t) => !t.saved) ? "# 先点“保存模板”把图片保存到工程 res/img/\n" : "";
-      if (style === "xscript") {
-        let s = note + "from xscript.android import screen\nfrom xscript.android.system import R\n\n";
-        if (fi.all || fi.tpls.length > 1) {
-          s += "res = screen.find_all_images(" + p + (fi.all ? "" : ", maxcnt=1") + scale + ")\n";
-          return s + "for r in res:\n    print(r[\"center_x\"], r[\"center_y\"], r[\"confidence\"])";
-        }
-        s += "res = screen.find_image(" + p + scale + ")\n";
-        return s + "if res:\n    print(res[\"center_x\"], res[\"center_y\"], res[\"confidence\"])";
-      }
-      if (fi.ori !== 2) p += ", ori=" + fi.ori;
-      p += scale;
-      let s = note + "from ascript.android.screen import FindImages\nfrom ascript.android.system import R\n\n";
-      if (fi.all) {
-        s += "res = FindImages.find_all_template(" + p + ")\n";
-        return s + "for r in res or []:\n    print(r[\"center_x\"], r[\"center_y\"], r[\"confidence\"])";
-      }
-      s += "res = FindImages.find_template(" + p + ")\n";
-      return s + "if res:\n    print(res[\"center_x\"], res[\"center_y\"], res[\"confidence\"])";
+      p += ", maxcnt=" + (fi.all ? 20 : 1) + ", ori=" + fi.ori + scale;
+      let s = note + (style === "xscript" ? "from xscript.android import image\nfrom xscript.android.system import R\n\nsource = image.capture_bgr()\n"
+        : "from ascript.android import screen\nfrom ascript.android.screen import FindImages\nfrom ascript.android.system import R\n\nsource = screen.capture()\n");
+      s += "if source is None:\n    raise RuntimeError(\"截图不可用\")\nres = []\nfor template in [" + names.map((name) => "R.img(" + name + ")").join(", ") + "]:\n";
+      s += "    hits = " + (style === "xscript" ? "image.find_templates(" + p + ", image=source)" : "FindImages.find_all_template(" + p + ", source_img=source) or []") + "\n";
+      s += "    res.extend(hits)\n";
+      if (!fi.all) s += "    if hits:\n        break\n";
+      return s + "for r in res:\n    print(r[\"center_x\"], r[\"center_y\"], r[\"confidence\"])";
     },
   });
 
@@ -376,30 +441,20 @@
     results: null, // {lines, ms}
   };
 
-  /** Python regex check in JS terms: \\u escapes are the same; reject what JS cannot parse. */
-  function patternError(p) {
-    if (!p) return null;
-    try {
-      new RegExp(p, "u");
-      return null;
-    } catch (e) {
-      try {
-        new RegExp(p);
-        return null;
-      } catch (e2) {
-        return "正则表达式有误：" + e2.message;
-      }
-    }
-  }
-
   const ocPersist = window.XS_PERSIST(oc, ["rect", "pattern", "confidence", "binary", "threshold"]);
+  let ocrGeneration = 0;
 
   PLUGINS.push({
     id: "Ocr",
     name: "文字识别",
     icon: "type",
     saveState: ocPersist.saveState,
-    loadState: ocPersist.loadState,
+    loadState(s) {
+      ++ocrGeneration;
+      ocPersist.loadState(s);
+      oc.results = null;
+      if (this.host) this.renderResults();
+    },
 
     mount(panel, host) {
       const ui = host.ui;
@@ -409,7 +464,7 @@
         '<div class="cfg">' +
         ui.row("识别引擎", '<select id="oc-engine" disabled><option>Google ML Kit — 中英日韩 · 设备端</option></select>', "oc-engine") +
         '<div data-part="rect"></div>' +
-        ui.row("正则过滤", '<input type="text" id="oc-pattern" class="mono" placeholder="留空 = 全部文字" spellcheck="false">' +
+        ui.row("Python 正则", '<input type="text" id="oc-pattern" class="mono" placeholder="留空 = 全部文字" title="使用 Python 正则语法，由设备测试校验；首尾空格参与匹配" spellcheck="false">' +
           '<select id="oc-preset" class="preset" aria-label="常用正则">' + ui.options(PRESETS, "") + "</select>", "oc-pattern") +
         ui.row("置信度", '<input type="range" min="0" max="1" step="0.05" id="oc-conf"><span class="val" id="oc-conf-v"></span>', "oc-conf") +
         ui.row("二值化", '<select id="oc-bin">' + ui.options([["0", "关闭"], ["1", "开启 — 去除复杂背景，提升识别率"]], oc.binary ? 1 : 0) + "</select>" +
@@ -423,18 +478,17 @@
       const q = (s) => panel.querySelector(s);
       this.q = q;
       this.codeCtl = ui.code(q('[data-part="code"]'), (style) => this.code(style));
-      const rectRow = ui.rectRow(panel, oc, "rect", () => this.codeCtl.update(), "oc-rect");
+      const rectRow = ui.rectRow(panel, oc, "rect", () => this.settingsChanged(), "oc-rect");
       q('[data-part="rect"]').outerHTML = rectRow.html;
       this.rectCtl = rectRow.bind();
 
       const pat = q("#oc-pattern");
       pat.value = oc.pattern;
       const patIn = () => {
-        oc.pattern = pat.value.trim();
-        const err = patternError(oc.pattern);
-        pat.classList.toggle("field-bad", !!err);
-        pat.title = err || "";
-        this.codeCtl.update();
+        // Python's re syntax differs from JavaScript's RegExp; preserve the exact
+        // expression and let the device validate it when the user tests.
+        oc.pattern = pat.value;
+        this.settingsChanged();
       };
       pat.oninput = patIn;
       q("#oc-preset").onchange = (e) => {
@@ -448,7 +502,7 @@
       conf.oninput = () => {
         oc.confidence = ui.num(conf.value, 0, 1, 0);
         q("#oc-conf-v").textContent = fmt(oc.confidence);
-        this.codeCtl.update();
+        this.settingsChanged();
       };
       const th = q("#oc-th");
       th.value = oc.threshold;
@@ -456,11 +510,11 @@
       q("#oc-bin").onchange = (e) => {
         oc.binary = e.target.value === "1";
         th.hidden = !oc.binary;
-        this.codeCtl.update();
+        this.settingsChanged();
       };
       th.oninput = () => {
         oc.threshold = Math.round(ui.num(th.value, 0, 255, 128));
-        this.codeCtl.update();
+        this.settingsChanged();
       };
       q('[data-a="test"]').onclick = (e) => ui.run(e.currentTarget, () => this.test());
       q('[data-a="clear-res"]').onclick = () => this.clearResults();
@@ -471,23 +525,33 @@
       this.renderResults();
     },
 
+    settingsChanged() {
+      this.clearResults();
+      this.codeCtl.update();
+    },
+
     unmount() {
+      ++ocrGeneration;
       this.host = null;
     },
 
     async test() {
-      const err = patternError(oc.pattern);
-      if (err) throw new Error(err);
-      const out = await this.host.vision({
-        op: "ocr", rect: oc.rect, pattern: oc.pattern || null, confidence: oc.confidence,
-        binary: oc.binary ? oc.threshold : null,
-      });
+      const host = this.host, tab = host.tab, settings = this.saveState();
+      const signature = JSON.stringify(settings), generation = ++ocrGeneration;
+      oc.results = null;
+      this.renderResults();
+      const out = await host.vision({
+        op: "ocr", rect: settings.rect, pattern: settings.pattern || null, confidence: settings.confidence,
+        binary: settings.binary ? settings.threshold : null,
+      }, tab);
+      if (generation !== ocrGeneration || this.host !== host || host.tab !== tab || JSON.stringify(this.saveState()) !== signature) return;
       oc.results = { lines: out.lines, ms: out.ms };
       this.renderResults();
       this.host.redraw();
     },
 
     clearResults() {
+      ++ocrGeneration;
       oc.results = null;
       if (this.host) {
         this.renderResults();
@@ -501,6 +565,7 @@
 
     onRect(r) {
       oc.rect = r ? r.slice() : null;
+      this.clearResults();
       if (this.rectCtl) this.rectCtl.show();
       if (this.codeCtl) this.codeCtl.update();
     },

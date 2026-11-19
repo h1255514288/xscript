@@ -20,6 +20,8 @@ dependencies = [
     "cryptography==50.0.2",
     "python-multipart==0.0.32",
     "oss2==2.19.1",
+    # URL host normalization follows browser UTS #46 without changing ß or final sigma.
+    "idna>=3.10,<4",
 ]
 
 [project.optional-dependencies]

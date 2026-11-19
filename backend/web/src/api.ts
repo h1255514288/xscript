@@ -395,6 +395,36 @@ export interface Webhook {
   has_secret?: boolean;
 }
 
+export interface OssStatus {
+  enabled: boolean;
+  configured: boolean;
+  endpoint: string;
+  bucket: string;
+  prefix: string;
+  public_base: string;
+  url_expire: number;
+  secret_set: boolean;
+  missing: string[];
+  /** Invalid effective fields; values are omitted so malformed URLs cannot expose credentials. */
+  invalid?: string[];
+  /** Fields whose saved values are overridden by server environment / runtime configuration. */
+  source_overrides?: string[];
+  delivery?: "oss" | "cdn";
+  connect_timeout?: number;
+}
+
+export interface OssProbeResult {
+  ok: boolean;
+  bucket: string;
+  prefix: string;
+  /** Kept for older servers; never display a probe's deleted / signed URL. */
+  url?: string;
+  checks?: { write: boolean; read: boolean; cleanup: boolean };
+  delivery?: "oss" | "cdn";
+  checked_at?: number;
+  warning?: string;
+}
+
 export interface Settings {
   site_name: string;
   /** Which database the server uses (never its address). */
@@ -431,17 +461,7 @@ export interface Settings {
   oss_prefix: string;
   oss_public_base: string;
   oss_url_expire: number;
-  oss?: {
-    enabled: boolean;
-    configured: boolean;
-    endpoint: string;
-    bucket: string;
-    prefix: string;
-    public_base: string;
-    url_expire: number;
-    secret_set: boolean;
-    missing: string[];
-  };
+  oss?: OssStatus;
 }
 
 export interface MaintenanceInfo {

@@ -1,4 +1,6 @@
 import type { RpcClient } from "./bridge/client";
+import type { FlowReportResult, FlowTraceReport } from "./flow/report";
+import type { RuntimeSnapshot } from "./flow/preflight";
 
 export interface AdbDevice {
   serial: string;
@@ -265,6 +267,9 @@ export function wireBreakpoints(path: string, lines: number[], opts: BreakpointO
 /** Typed wrappers over the JSON-RPC methods (names match xscript_desktop/context.py). */
 export function createApi(rpc: RpcClient) {
   return {
+    exportFlowReport: (report: FlowTraceReport, includeDeviceEvidence = false) =>
+      rpc.call<FlowReportResult>("flow.exportReport", { report, deviceId: report.deviceId, includeDeviceEvidence }, { timeoutMs: 600_000 }),
+    checkFlowRuntime: (id: string) => rpc.call<RuntimeSnapshot>("flow.checkRuntime", { id }, { timeoutMs: 10_000 }),
     ping: (echo: string) => rpc.call<{ pong: string; version: string; python: string; platform: string }>("app.ping", { echo }),
     hello: (pingOk: boolean) => rpc.call<Hello>("app.hello", { pingOk }),
     /** Whether the page holds unsaved edits; the shell asks before closing the window when it does. */
@@ -379,6 +384,12 @@ export function createApi(rpc: RpcClient) {
     updateInstall: () => rpc.call<UpdateStatus & { helperLog: string }>("update.install", {}, { timeoutMs: 180_000 }),
     copyText: (text: string) => rpc.call<{ ok: boolean }>("app.copyText", { text }),
     toolsOpen: (id: string, page: string) => rpc.call<{ url: string; page: string; warning: string }>("tools.open", { id, page }),
+    captureNodeSnapshot: (id: string, mode: 0 | 1 = 1, includeScreenshot = true) =>
+      rpc.call<import("./node-snapshot").NodeSnapshot>("nodeSnapshot.capture", { id, mode, includeScreenshot }, { timeoutMs: 60_000 }),
+    saveNodeSnapshot: (snapshot: import("./node-snapshot").NodeSnapshot) =>
+      rpc.call<{ saved: boolean; path?: string; bytes?: number }>("nodeSnapshot.save", { snapshot }, { timeoutMs: 600_000 }),
+    openNodeSnapshot: () =>
+      rpc.call<{ opened: boolean; snapshot?: import("./node-snapshot").NodeSnapshot; path?: string }>("nodeSnapshot.open", {}, { timeoutMs: 600_000 }),
     uiTree: (id: string, mode = 0) => rpc.call<UiTreeResult>("device.uiTree", { id, mode }),
     pixel: (id: string, x: number, y: number) => rpc.call<{ color: string | null; x: number; y: number }>("device.pixel", { id, x, y }),
     saveScreenshot: (id: string) => rpc.call<{ saved: boolean; path?: string; bytes?: number }>("device.saveScreenshot", { id }, { timeoutMs: 600_000 }),

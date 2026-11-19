@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Card, Form, Input, Modal, Popconfirm, Space, Table, Tooltip, Typography } from "antd";
+import { Alert, App, Button, Card, Form, Input, Modal, Popconfirm, Skeleton, Space, Tooltip, Typography } from "antd";
 import { CloudServerOutlined, PlusOutlined } from "@ant-design/icons";
 import { api, type PackWorker } from "../../api";
 import { Pill, useSecretModal } from "../../components";
 import { fmtAgo, fmtTime } from "../../format";
+import "./Workers.css";
 
 /** The command an admin runs on the packaging machine (the token goes in the environment, never argv). */
 export function workerCommand(server: string, token: string): string {
@@ -70,6 +71,38 @@ export function WorkersCard({ mode, publicUrl }: { mode?: "local" | "remote"; pu
   });
   const items = workers.data?.items ?? [];
   const online = items.filter((w) => w.online).length;
+  const knownMode = mode ?? (workers.isError ? undefined : workers.data?.mode);
+
+  const actions = (w: PackWorker) => (
+    <Space size={0} wrap>
+      {w.disabled ? (
+        <>
+          <Button type="link" size="small" loading={toggle.isPending && toggle.variables?.id === w.id} onClick={() => toggle.mutate(w)}>
+            启用
+          </Button>
+          <Popconfirm title="删除这台打包机？" onConfirm={() => remove.mutate(w.id)}>
+            <Button type="link" size="small" danger loading={remove.isPending && remove.variables === w.id}>
+              删除
+            </Button>
+          </Popconfirm>
+        </>
+      ) : (
+        <Popconfirm
+          title={
+            w.job_id
+              ? "停用后令牌立即失效；正在打的任务会在 90 秒后转给其他打包机。"
+              : "停用后令牌立即失效，这台打包机不再领取任务。"
+          }
+          okButtonProps={{ danger: true }}
+          onConfirm={() => toggle.mutate(w)}
+        >
+          <Button type="link" size="small" danger loading={toggle.isPending && toggle.variables?.id === w.id}>
+            停用
+          </Button>
+        </Popconfirm>
+      )}
+    </Space>
+  );
 
   return (
     <Card
@@ -77,14 +110,14 @@ export function WorkersCard({ mode, publicUrl }: { mode?: "local" | "remote"; pu
         <Space size={8}>
           <CloudServerOutlined />
           打包机
-          {items.length > 0 && (
+          {workers.data && items.length > 0 && (
             <span className="muted" style={{ fontWeight: 400 }}>
-              在线 {online} / {items.length}
+              在线 {online} / {items.length}{workers.isError ? "（上次结果）" : ""}
             </span>
           )}
         </Space>
       }
-      className="table-card"
+      className="table-card workers-card"
       style={{ marginTop: 20 }}
       extra={
         <Button size="small" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
@@ -92,7 +125,7 @@ export function WorkersCard({ mode, publicUrl }: { mode?: "local" | "remote"; pu
         </Button>
       }
     >
-      {mode !== "remote" && (
+      {knownMode === "local" && (
         <Alert
           type="info"
           showIcon
@@ -101,103 +134,48 @@ export function WorkersCard({ mode, publicUrl }: { mode?: "local" | "remote"; pu
           description="服务器设置 XSCRIPT_PACK_MODE=remote 并重启后，打包任务改由这里的打包机领取，后台只负责排队和保存 APK。"
         />
       )}
-      <Table<PackWorker>
-        rowKey="id"
-        size="middle"
-        loading={workers.isLoading}
-        dataSource={items}
-        pagination={false}
-        locale={{ emptyText: "还没有打包机。点「添加打包机」，在另一台机器上用令牌启动 pack-worker。" }}
-        columns={[
-          {
-            title: "名称",
-            dataIndex: "name",
-            ellipsis: true,
-            render: (_, w) => (
-              <div style={{ minWidth: 0 }}>
-                <b style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>
-                  {w.name}
-                </b>
-                <div className="mono muted" style={{ fontSize: 12 }}>
-                  {w.hint}
-                </div>
-              </div>
-            ),
-          },
-          {
-            title: "状态",
-            key: "status",
-            width: 132,
-            render: (_, w) => (
-              <Space size={6}>
-                {status(w)}
-                {w.job_id ? <span className="mono muted">#{w.job_id}</span> : null}
-              </Space>
-            ),
-          },
-          {
-            title: "签名",
-            dataIndex: "release",
-            width: 84,
-            render: (r: boolean) => (r ? <Pill tone="violet">有证书</Pill> : <span className="muted">无</span>),
-          },
-          {
-            title: "主机 / 最近联系",
-            key: "host",
-            ellipsis: true,
-            render: (_, w) =>
-              w.last_seen_at ? (
-                <Tooltip title={`${w.host} · v${w.version} · ${w.last_ip} · ${fmtTime(w.last_seen_at)}`}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {w.host || "—"}
-                    </div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {fmtAgo(w.last_seen_at)} · {w.last_ip}
-                    </div>
-                  </div>
-                </Tooltip>
-              ) : (
-                <span className="muted">还没连接过</span>
-              ),
-          },
-          {
-            title: "操作",
-            key: "ops",
-            width: 108,
-            render: (_, w) => (
-              <Space size={0}>
-                {w.disabled ? (
-                  <>
-                    <Button type="link" size="small" onClick={() => toggle.mutate(w)}>
-                      启用
-                    </Button>
-                    <Popconfirm title="删除这台打包机？" onConfirm={() => remove.mutate(w.id)}>
-                      <Button type="link" size="small" danger>
-                        删除
-                      </Button>
-                    </Popconfirm>
-                  </>
-                ) : (
-                  <Popconfirm
-                    title={
-                      w.job_id
-                        ? "停用后令牌立即失效；正在打的任务会在 90 秒后转给其他打包机。"
-                        : "停用后令牌立即失效，这台打包机不再领取任务。"
-                    }
-                    okButtonProps={{ danger: true }}
-                    onConfirm={() => toggle.mutate(w)}
-                  >
-                    <Button type="link" size="small" danger>
-                      停用
-                    </Button>
-                  </Popconfirm>
-                )}
-              </Space>
-            ),
-          },
-        ]}
-      />
+      {workers.isError && (
+        <Alert
+          type={workers.data ? "warning" : "error"}
+          showIcon
+          className="workers-notice"
+          title={workers.data ? "打包机状态刷新失败" : "无法获取打包机列表"}
+          description={workers.data ? "保留上次读取的记录，在线状态可能已变化。请重试后再确认机器状态。" : "请检查网络连接并重试，当前无法确认是否已有打包机。"}
+          action={<Button size="small" loading={workers.isFetching} onClick={() => void workers.refetch()}>重试</Button>}
+        />
+      )}
+      {workers.isPending ? (
+        <div className="workers-loading" role="status" aria-label="正在加载打包机">
+          <Skeleton active paragraph={{ rows: 3 }} />
+        </div>
+      ) : !workers.data ? null : items.length === 0 ? (
+        <p className="workers-empty">
+          {workers.isError ? "上次加载时没有打包机。请重试以确认当前列表。" : "还没有打包机。点「添加打包机」，在另一台机器上用令牌启动 pack-worker。"}
+        </p>
+      ) : (
+        <div className="workers-list" aria-busy={workers.isFetching}>
+          <table className="workers-table" role="table" aria-label="打包机列表">
+            <thead><tr><th scope="col">名称</th><th scope="col">状态</th><th scope="col">签名</th><th scope="col">主机 / 最近联系</th><th scope="col">操作</th></tr></thead>
+            <tbody>
+              {items.map((w) => (
+                <tr key={w.id}>
+                  <td data-label="名称"><div><b>{w.name}</b><div className="mono muted workers-detail">{w.hint}</div></div></td>
+                  <td data-label="状态"><Space size={6} wrap>{status(w)}{w.job_id ? <span className="mono muted">#{w.job_id}</span> : null}</Space></td>
+                  <td data-label="签名">{w.release ? <Pill tone="violet">有证书</Pill> : <span className="muted">无</span>}</td>
+                  <td data-label="主机 / 联系">
+                    {w.last_seen_at ? (
+                      <Tooltip title={`${w.host} · v${w.version} · ${w.last_ip} · ${fmtTime(w.last_seen_at)}`}>
+                        <div><div>{w.host || "—"}</div><div className="muted workers-detail">{fmtAgo(w.last_seen_at)} · {w.last_ip}</div></div>
+                      </Tooltip>
+                    ) : <span className="muted">还没连接过</span>}
+                  </td>
+                  <td data-label="操作">{actions(w)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <Modal
         open={open}
         title="添加打包机"

@@ -9,10 +9,14 @@ Layout under <data>/scripts/<script id>/<version id>/:
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
+import os
 import secrets
 import shutil
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -67,26 +71,60 @@ def _zip_dir(root: Path, dest: Path) -> None:
     tmp.replace(dest)
 
 
+@contextlib.contextmanager
+def _bundle_lock(path: Path):
+    """Serialize cache publication across threads/processes; the OS releases a crashed owner's lock."""
+    # Keep the lock file: unlinking it could let a newcomer lock a different inode
+    # while another process is already waiting for this one.
+    with open(path, "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            # Windows can lock bytes beyond EOF. Keep a new lock file empty:
+            # initializing it could write a byte another opener already locked.
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def bundle(config: Config, script_id: int, version_id: int, protect: bool) -> tuple[Path, str, int]:
     """Build (or reuse) the device bundle. Returns (path, sha256, size). Blocking."""
     d = version_dir(config, script_id, version_id)
     path = d / ("bundle-pyc.zip" if protect else "bundle.zip")
     digest_file = path.with_name(path.name + ".sha256")
-    if not (path.is_file() and digest_file.is_file()):
-        # Publishing may prewarm OSS while devices request the same version. Each
-        # builder needs its own files on the destination filesystem; only publish
-        # complete archives/digests so readers never reuse a partial cache entry.
-        with tempfile.TemporaryDirectory(prefix=".bundle-", dir=d) as tmp:
-            root = safe_extract(d / "source.zip", Path(tmp) / "src")
-            if protect:
-                compile_tree(root)
-            built = Path(tmp) / path.name
-            _zip_dir(root, built)
-            digest = Path(tmp) / digest_file.name
-            digest.write_text(sha256_file(built))
-            built.replace(path)
-            digest.replace(digest_file)
-    return path, digest_file.read_text().strip(), path.stat().st_size
+    with _bundle_lock(d / ("." + path.name + ".lock")):
+        if not (path.is_file() and digest_file.is_file()):
+            # A waiting publisher rechecks the cache under the lock. Once complete,
+            # its immutable files are never replaced while an HTTP/OSS reader uses them.
+            with tempfile.TemporaryDirectory(prefix=".bundle-", dir=d) as tmp:
+                root = safe_extract(d / "source.zip", Path(tmp) / "src")
+                if protect:
+                    compile_tree(root)
+                built = Path(tmp) / path.name
+                _zip_dir(root, built)
+                digest = Path(tmp) / digest_file.name
+                digest.write_text(sha256_file(built))
+                built.replace(path)
+                digest.replace(digest_file)
+        return path, digest_file.read_text().strip(), path.stat().st_size
 
 
 def delete_script_files(config: Config, script_id: int, version_id: int | None = None) -> None:

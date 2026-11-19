@@ -521,10 +521,18 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await viewer.post("/api/settings/oss/test")).status_code, 403)
             finally:
                 await viewer.aclose()
-            with mock.patch.object(oss, "probe", return_value="https://oss.example.com/probe") as probe:
+            probe_result = {"checks": {"write": True, "read": True, "cleanup": True}, "delivery": "oss", "checked_at": 1}
+            with mock.patch.object(oss, "probe", return_value=probe_result) as probe:
                 r = await self.admin.post("/api/settings/oss/test")
                 self.assertEqual(r.status_code, 200, r.text)
                 self.assertEqual(probe.call_args.args[0].access_secret, "test-secret")
+                self.assertEqual(r.json()["checks"], probe_result["checks"])
+                self.assertEqual(r.json()["url"], "")
+            with mock.patch.object(oss, "probe", side_effect=OSError("secret test-secret signature=private")):
+                failed = await self.admin.post("/api/settings/oss/test")
+                self.assertEqual(failed.status_code, 502)
+                self.assertNotIn("test-secret", failed.text)
+                self.assertNotIn("signature", failed.text)
             audit = (await self.admin.get("/api/audit", params={"action": "settings.update"})).json()
             self.assertNotIn("test-secret", json.dumps(audit))
             r = await self.admin.put("/api/settings", json={"oss_prefix": "../private"})

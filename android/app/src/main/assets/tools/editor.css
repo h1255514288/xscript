@@ -15,8 +15,8 @@
 /* mid-width desktops (sidebar shown, ~670–950 px of editor): drop the shortcut hints and tighten spacing so the toolbar stays one row */
 @media(min-width:721px) and (max-width:1180px) { .ide-toolbar kbd { display:none; } }
 @media(min-width:721px) and (max-width:1000px) { .ide-toolbar { gap:6px; } .ide-toolbar button, .ide-toolbar .btn { padding:0 10px; } }
-/* narrow desktops (721–860 px, ~490–630 px of editor): compact toolbar and debugger buttons, as on phones, so each stays one row */
-@media(min-width:721px) and (max-width:860px) {
+/* narrow desktops: compact toolbar and debugger buttons so each stays one row */
+@media(min-width:721px) and (max-width:1000px) {
   .ide-toolbar { gap:5px; padding:8px 10px; }
   .ide-toolbar button, .ide-toolbar .btn, .ide-debug .ide-heading button { height:30px; padding:0 7px; font-size:12px; }
   .ide-debug .ide-heading { gap:4px; }
@@ -296,3 +296,34 @@
 .ide-designer .hint { color:var(--muted); margin:8px 0; font-size:90%; }
 .ide-designer iframe { width:100%; height:60vh; border:1px solid var(--divider); background:#fff; border-radius:var(--radius); }
 @media (max-width: 900px) { .ide-designer { grid-template-columns:1fr; } .ide-designer iframe { height:50vh; } }
+.drafts-backdrop { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 16px; background: #0008; }
+.drafts-backdrop[hidden] { display: none; }
+.drafts-panel { width: min(1200px,100%); max-height: calc(100dvh - 32px); overflow: auto; min-width: 0; padding: 18px; background: var(--bg); color: var(--text); border: 1px solid var(--divider); border-radius: 8px; box-shadow: 0 12px 48px #0005; }
+.drafts-panel header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drafts-panel h2 { font-size: 19px; margin: 0; }
+.drafts-panel h3 { font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.drafts-panel p { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.drafts-layout { display: grid; grid-template-columns: minmax(200px,1fr) minmax(0,3fr); gap: 14px; margin-top: 12px; }
+.drafts-card { border-bottom: 1px solid var(--divider); padding: 12px 0; }
+.drafts-card button { height: auto; min-height: 28px; margin: 2px; font-size: 11px; white-space: normal; }
+.drafts-diff { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 10px 0; }
+.drafts-diff label { font-size: 12px; min-width: 0; }
+.drafts-diff textarea { display: block; margin-top: 8px; width: 100%; height: 35vh; min-height: 180px; resize: vertical; white-space: pre; overflow: auto; font: 12px/1.6 var(--mono); background: var(--bg-hi); color: var(--text); }
+.drafts-preview { min-width: 0; }
+.drafts-preview > button { height: auto; min-height: 30px; white-space: normal; }
+.drafts-error, #draft-status.error { color: var(--bad); }
+#draft-status { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+/* Keep the new action accessible without crowding the existing desktop toolbar. */
+@media (min-width: 721px) and (max-width: 1180px) {
+  .ide-toolbar #drafts { width: 28px; padding: 0; }
+  #drafts span { display: none; }
+  .ide-toolbar #drafts i[data-i] { display: inline-flex; }
+}
+@media (min-width: 721px) and (max-width: 800px) { .ide-toolbar { gap: 3px; } }
+@media (max-width: 720px) {
+  .drafts-layout, .drafts-diff { grid-template-columns: minmax(0,1fr); }
+  .drafts-list { max-height: 30vh; overflow-y: auto; }
+  .drafts-backdrop { padding: 8px; }
+  .drafts-panel { padding: 12px; max-height: calc(100dvh - 16px); }
+  #draft-status { max-width: 145px; }
+}

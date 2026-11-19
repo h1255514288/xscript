@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { pythonCommand } from "./python";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { diagnose } from "../src/flow/diagnostics";
@@ -18,12 +19,12 @@ function loadSpecs(): Map<string, NodeSpec> {
 
 const specs = loadSpecs();
 
-const goldenText = readFileSync("../schema/golden/daily_signin.xflow", "utf8");
-const goldenPy = readFileSync("../schema/golden/daily_signin.py", "utf8");
+const goldenText = readFileSync("../schema/golden/daily_signin.xflow", "utf8").replace(/\r\n/g, "\n");
+const goldenPy = readFileSync("../schema/golden/daily_signin.py", "utf8").replace(/\r\n/g, "\n");
 const goldenGraph = JSON.parse(readFileSync("../schema/examples/daily_signin.xflow.json", "utf8")) as FlowGraph;
 
 function compileAll(sources: string[]): void {
-  execFileSync("python3", ["-c", "import ast,sys\nfor part in sys.stdin.read().split('\\n# ---SPLIT---\\n'):\n    ast.parse(part)\n"], {
+  execFileSync(pythonCommand, ["-c", "import ast,sys\nfor part in sys.stdin.read().split('\\n# ---SPLIT---\\n'):\n    ast.parse(part)\n"], {
     input: sources.join("\n# ---SPLIT---\n"),
   });
 }
@@ -515,7 +516,7 @@ describe("control flow added from the design", () => {
     expect(joined).toContain("pick = _xf_pick(lambda: yes, lambda: no)");
     expect(joined).toContain("print(pick)");
     const fn = straight.slice(straight.indexOf("def _xf_pick"), straight.indexOf("return None", straight.indexOf("def _xf_pick")) + "return None".length);
-    execFileSync("python3", ["-c", fn + `
+    execFileSync(pythonCommand, ["-c", fn + `
 assert _xf_pick(lambda: 0, lambda: 1) == 0
 assert _xf_pick(lambda: None, lambda: "b") == "b"
 assert _xf_pick(lambda: False, lambda: True) is False
@@ -572,7 +573,7 @@ if len(lines) != 3:
 if len(lines[0].split("\\t")[-1]) > 80:
     raise SystemExit("width")
 `;
-    execFileSync("python3", ["-c", driver]);
+    execFileSync(pythonCommand, ["-c", driver]);
     compileAll([py]);
   });
 });

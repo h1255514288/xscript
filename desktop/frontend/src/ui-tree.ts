@@ -80,7 +80,13 @@ function shortType(type: string | undefined): string {
 
 /** Python string literal. Single-quoted, with backslash escapes. */
 export function pyStr(value: string): string {
-  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\r/g, "\\r").replace(/\n/g, "\\n")}'`;
+  return `'${value.replace(/[\\'\x00-\x1f\x7f\ud800-\udfff]/gu, (char) => {
+    if (char === "\\" || char === "'") return "\\" + char;
+    if (char === "\r") return "\\r";
+    if (char === "\n") return "\\n";
+    const point = char.charCodeAt(0);
+    return (point > 255 ? "\\u" : "\\x") + point.toString(16).padStart(point > 255 ? 4 : 2, "0");
+  })}'`;
 }
 
 /** XPath string literal. Uses concat() when the text contains both quote styles. */
@@ -179,12 +185,13 @@ export function stableAlternative(node: UiNode, roots?: UiNode[]): { node: UiNod
 }
 
 /** A Selector() chain: resource id, text, content-desc as needed to be unique in `roots`, else class + path. */
-export function selectorCode(node: UiNode, roots?: UiNode[]): string {
+export function selectorCode(node: UiNode, roots?: UiNode[], mode: 0 | 1 = 0): string {
   const alt = stableAlternative(node, roots);
   const note = selectorFragile(node, roots)
     ? FRAGILE_NOTE + (alt ? `# 更稳的选择：${alt.rel}「${nodeLabel(alt.node).replace(/\s+/g, " ")}」\n` : "")
     : "";
-  return `from xscript.android import node\n${note}${selectorChain(node, "node", roots)}.find(timeout=5)`;
+  const chain = selectorChain(node, "node", roots).replace("node.Selector()", mode === 1 ? "node.Selector(1)" : "node.Selector()");
+  return `from xscript.android import node\n${note}${chain}.find(timeout=5)`;
 }
 
 /** `<module>.Selector()…` without the find, so callers pick the module alias and timeout. */
@@ -207,7 +214,7 @@ export function nodeXPath(node: UiNode, roots?: UiNode[]): string {
 
 /** Percent box over the displayed frame. `screen` is the tree's width/height (device pixels). */
 export function rectPercent(rect: UiRect, screen: Size): { left: string; top: string; width: string; height: string } | null {
-  if (!(screen.w > 0) || !(screen.h > 0)) return null;
+  if (!(screen.w > 0) || !(screen.h > 0) || !(rect.r > rect.l) || !(rect.b > rect.t)) return null;
   return {
     left: `${(rect.l / screen.w) * 100}%`,
     top: `${(rect.t / screen.h) * 100}%`,

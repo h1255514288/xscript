@@ -91,6 +91,23 @@
 .node-status { border-bottom:0; border-top:1px solid var(--divider); font-size:12px; min-height:36px; box-sizing:border-box; flex-wrap:wrap; }
 #node-message { margin-left:auto; }
 #node-selected-name { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.node-family { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px; border-bottom:1px solid var(--divider); }
+.node-family button { font-size:12px; }
+.node-family > span { flex-basis:100%; margin:0; }
+.node-pick-panel { padding:10px 12px; max-height:180px; overflow:auto; border-top:1px solid var(--divider); flex-shrink:0; font-size:12px; }
+.node-pick-panel strong, .node-preview strong { color:var(--text-strong); font-size:12px; }
+.node-pick-panel ol, .node-preview ol { padding-left:18px; margin:6px 0 0; }
+.node-pick-panel button, .node-preview button { border:0; background:transparent; color:var(--link); height:auto; white-space:normal; text-align:left; overflow-wrap:anywhere; padding:3px 4px; font-size:12px; }
+.node-pick-panel button[aria-current=true] { background:var(--accent-soft); color:var(--text-strong); }
+.node-preview { padding:10px; border:1px solid var(--divider); border-radius:var(--radius); background:var(--bar); }
+.node-preview[data-state=ambiguous] { border-color:var(--warn); }
+.node-preview ol { max-height:140px; overflow:auto; }
+.node-preview-pager { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; }
+.node-preview-pager button { border:1px solid var(--divider); border-radius:var(--radius); padding:5px 8px; }
+.node-preview-pager span { font-size:12px; color:var(--muted); }
+.node-location-filter { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 10px; border-bottom:1px solid var(--divider); font-size:12px; background:var(--accent-soft); }
+.node-location-filter span { min-width:0; overflow-wrap:anywhere; flex:1 1 160px; }
+.node-location-filter button { font-size:12px; }
 .node-relations { margin:0; padding:8px; border:1px solid var(--divider); border-radius:var(--radius); }
 #node-relation-index { width:85px; }
 #node-xpath { width:100%; box-sizing:border-box; margin-top:4px; font-family:var(--mono); }

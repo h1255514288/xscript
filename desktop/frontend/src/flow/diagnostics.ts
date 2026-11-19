@@ -1,7 +1,8 @@
 import { codePins, danglingEdges, type FlowGraph, type FlowNode, type NodeSpec } from "./dsl";
+import { identifierDiagnostics } from "./identifiers";
 
 export interface Diagnostic {
-  code: "E100" | "E110" | "E111" | "E112" | "E113" | "E114" | "E115" | "E200" | "E201" | "E202" | "E301" | "W116" | "W300" | "W301";
+  code: "E100" | "E110" | "E111" | "E112" | "E113" | "E114" | "E115" | "E200" | "E201" | "E202" | "E301" | "E303" | "W116" | "W300" | "W301";
   severity: "error" | "warning";
   node?: string;
   message: string;
@@ -160,7 +161,7 @@ function literalTypeOk(type: string | undefined, value: string | number | boolea
 
 /** Codes from design §8.6 / §14.11: E1xx wires, E2xx parameters, E3xx structure, W3xx suspicious. */
 export function diagnose(graph: FlowGraph, parseError?: string, specs?: Map<string, NodeSpec>): Diagnostic[] {
-  const out: Diagnostic[] = [];
+  const out: Diagnostic[] = identifierDiagnostics(graph, specs);
   if (parseError) out.push({ code: "E100", severity: "error", message: parseError });
   if (!graph.nodes.some((node) => node.type === "event.start")) {
     out.push({ code: "E301", severity: "error", message: "缺少事件入口" });

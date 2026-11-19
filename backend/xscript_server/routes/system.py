@@ -10,7 +10,7 @@ from typing import Literal
 from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -108,6 +108,13 @@ def read_settings(request: Request, p: Principal = Depends(viewer), s: Session =
     c = ctx(request)
     out: dict[str, Any] = get_settings(s)
     oss_status = oss.from_settings(c.config, out).status()
+    # Old versions accepted URL userinfo. Keep the stored value for recovery,
+    # but do not return invalid URLs that may contain embedded credentials.
+    for field in ("oss_endpoint", "oss_public_base"):
+        try:
+            oss.normalize_url(out.get(field) or "", endpoint=field == "oss_endpoint")
+        except ValueError:
+            out[field] = ""
     # Webhook URLs embed access tokens: admins see them, signing secrets are never returned.
     hooks = out.get("alert_webhooks") or []
     out["alert_webhooks"] = [{**{k: v for k, v in w.items() if k != "secret"}, "has_secret": bool(w.get("secret")),
@@ -161,16 +168,21 @@ class SettingsIn(BaseModel):
     login_ip_allowlist: list[str] | None = Field(default=None, max_length=100)
     # OSS for 热更新. The secret is write-only; leaving it blank keeps the stored value.
     oss_enabled: bool | None = None
-    oss_endpoint: str | None = Field(default=None, max_length=255, pattern=r"^(|https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?)$")
+    oss_endpoint: str | None = Field(default=None, max_length=255)
     oss_bucket: str | None = Field(default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$|^$")
     oss_access_key_id: str | None = Field(default=None, max_length=255, pattern=r"^[^\s]*$")
     oss_access_key_secret: str | None = Field(default=None, max_length=255, pattern=r"^[^\s]*$")
     oss_prefix: str | None = Field(default=None, max_length=128, pattern=r"^[^\s\\]*$")
-    oss_public_base: str | None = Field(default=None, max_length=255, pattern=r"^(|https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?)$")
+    oss_public_base: str | None = Field(default=None, max_length=255)
     oss_url_expire: int | None = Field(default=None, ge=60, le=oss.MAX_URL_EXPIRE)
     # No key field on purpose: XSCRIPT_AI_KEY lives in the server environment only.
     ai_base_url: str | None = Field(default=None, max_length=255, pattern=aiwriter.URL_RE)
     ai_model: str | None = Field(default=None, max_length=128, pattern=r"^[^\s]*$")
+
+    @field_validator("oss_endpoint", "oss_public_base")
+    @classmethod
+    def _oss_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        return oss.normalize_url(value, endpoint=info.field_name == "oss_endpoint") if value is not None else None
 
 
 @router.put("/settings")
@@ -248,17 +260,19 @@ async def test_alert(body: WebhookIn, request: Request, p: Principal = Depends(a
 
 @router.post("/settings/oss/test")
 async def test_oss(request: Request, p: Principal = Depends(admin), s: Session = Depends(db_session)):
-    """Upload a tiny probe object with the saved settings to verify OSS access."""
+    """Verify saved effective OSS configuration, including actual delivery readback."""
     cfg = oss.from_settings(ctx(request).config, get_settings(s))
     if not cfg.enabled:
         raise HTTPException(400, "先启用 OSS")
     if not cfg.configured:
-        raise HTTPException(400, "OSS 未配置：" + "、".join(cfg.missing))
+        raise HTTPException(400, "OSS 配置缺失或无效：" + "、".join(cfg.missing + cfg.invalid))
     try:
-        url = await run_in_threadpool(oss.probe, cfg)
-    except Exception as e:
-        raise HTTPException(502, "OSS 测试失败: %s" % e) from None
-    return {"ok": True, "url": url, "bucket": cfg.bucket, "prefix": cfg.prefix}
+        result = await run_in_threadpool(oss.probe, cfg)
+    except oss.OssError as e:
+        raise HTTPException(502, str(e)) from None
+    except Exception:
+        raise HTTPException(502, "OSS 测试失败，请检查配置、权限与网络") from None
+    return {"ok": True, "url": "", "bucket": cfg.bucket, "prefix": cfg.prefix, **result}
 
 
 @router.get("/alerts/recent")

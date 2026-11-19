@@ -285,7 +285,7 @@ class ProjectStore(val root: File) {
                     throw java.io.IOException("cannot stage the new project")
                 }
                 val backup = File(staging.parentFile, "backup-" + System.nanoTime())
-                  swapProjectDirectories(ready, target, backup)
+                swapProjectDirectories(ready, target, backup)
             } else if (!copyTree(src, target)) {
                 throw java.io.IOException("cannot copy the project")
             }

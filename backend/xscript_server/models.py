@@ -350,6 +350,8 @@ class Script(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     protect: Mapped[bool] = mapped_column(Boolean, default=False)  # ship bytecode only
     channel: Mapped[str] = mapped_column(String(64), unique=True)
+    # Never reuse a device-visible code after deleting or rolling back a version.
+    last_version_code: Mapped[int] = mapped_column(BigInteger, default=0)
     current_version_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[int] = mapped_column(BigInteger, default=now)

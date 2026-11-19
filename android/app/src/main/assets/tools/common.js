@@ -337,7 +337,7 @@ const XS = {
   /** Python string literal; raw string when the text has backslashes (regex patterns). */
   pyStr(s) {
     s = String(s);
-    if (s.includes("\\") && !/["\n]/.test(s) && !s.endsWith("\\")) return 'r"' + s + '"';
+    if (s.includes("\\") && !/["\r\n\x00]/.test(s) && !s.endsWith("\\")) return 'r"' + s + '"';
     return JSON.stringify(s);
   },
 

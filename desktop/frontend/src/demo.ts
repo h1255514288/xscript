@@ -2,6 +2,7 @@ import { MemoryTransport } from "./bridge/memory";
 import type { Device } from "./api";
 import { cloudDemoHandlers } from "./cloud-demo";
 import { updateDemoHandlers } from "./update-demo";
+import type { NodeSnapshot } from "./node-snapshot";
 
 // Demo backend for `npm run dev` in a plain browser. Shapes mirror the real /status of an emulator.
 const status = {
@@ -67,6 +68,16 @@ export function createDemoTransport(): MemoryTransport {
   };
   let configuredAdb: string | null = null;
   let autoReconnect = true;
+  const makeNodeSnapshot = (deviceId: string, mode: 0 | 1 = 1): NodeSnapshot => {
+    const now = Date.now();
+    return { format: "xscript-node-snapshot", version: 1, capturedAt: now,
+      source: { deviceId, name: "Demo snapshot", status: { model: "demo-phone", run_mode: "auto", channel: "none" } },
+      tree: { mode, width: 1080, height: 2400, startedAt: now, finishedAt: now + 1, roots: [
+        { path: "0/0", id: "com.android.settings:id/search", text: "Search", desc: "Search settings", type: "android.widget.TextView", rect: { l: 40, t: 80, r: 280, b: 160 }, clickable: true, children: [] },
+        { path: "0/1", id: "android:id/title", text: "Display", type: "android.widget.TextView", rect: { l: 40, t: 200, r: 280, b: 280 }, clickable: true, children: [] },
+      ] }, screenshot: null };
+  };
+  let savedNodeSnapshot: NodeSnapshot | null = null;
   const secrets = new Map<string, string>();
   const transport = new MemoryTransport(
     {
@@ -108,6 +119,11 @@ export function createDemoTransport(): MemoryTransport {
       },
       "device.list": () => ({ devices: [...devices.values()] }),
       "device.refresh": (p) => devices.get(String(p.id)),
+      "flow.checkRuntime": (p) => {
+        const device = devices.get(String(p.id));
+        return { deviceId: String(p.id), checkedAt: Date.now(), state: device?.state === "online" ? "online" : device?.state === "unpaired" ? "unpaired" : "offline",
+          status: device?.status ?? {} };
+      },
       "device.requestCapture": () => ({ ok: true, opened: true, notified: true }),
       "device.pair": (p) => {
         const d = devices.get(String(p.id));
@@ -310,12 +326,17 @@ export function createDemoTransport(): MemoryTransport {
       ...updateDemoHandlers(),
       "app.copyText": () => ({ ok: true }),
       "app.setUnsaved": (p) => ({ unsaved: p.unsaved === true }),
+      // The browser demo has no native save dialog or filesystem evidence collector.
+      "flow.exportReport": () => ({ saved: false, warnings: ["Browser demo does not save report archives or collect device evidence."] }),
       "tools.open": (p) => {
         const page = String(p.page || "home");
         const path = { home: "/tools/", color: "/tools/ui/color.html", label: "/tools/ui/label.html", mirror: "/tools/ui/mirror.html" }[page];
         if (!path) throw { code: "rpc.bad_params", message: "unknown tool page" };
         return { url: `http://127.0.0.1:41000${path}`, page, warning: "" };
       },
+      "nodeSnapshot.capture": (p) => makeNodeSnapshot(String(p.id), p.mode === 0 ? 0 : 1),
+      "nodeSnapshot.save": (p) => { savedNodeSnapshot = structuredClone(p.snapshot as NodeSnapshot); return { saved: true, path: "/demo/snapshot.xscript-nodes.json", bytes: JSON.stringify(savedNodeSnapshot).length }; },
+      "nodeSnapshot.open": () => ({ opened: true, path: "/demo/snapshot.xscript-nodes.json", snapshot: structuredClone(savedNodeSnapshot ?? makeNodeSnapshot("demo:offline")) }),
       "device.uiTree": (p) => ({
         mode: Number(p.mode ?? 0),
         width: 1080,

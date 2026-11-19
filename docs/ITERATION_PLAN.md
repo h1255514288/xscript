@@ -1,6 +1,12 @@
 # 复刻仓库迭代计划
 
-更新日期：2026-11-08。协作方式：你决定需求与验收，我负责实现与验证。本轮按“继续完善任务，然后推送平台”推进；HID 已按用户决定保留为待接入。最新设备与平台结果见 [11 月 8 日交付](features/ITERATION-20261108-delivery.md)，上一轮记录保留在 [11 月 7 日交付](features/ITERATION-20261107-delivery.md)。
+更新日期：2026-11-11。协作方式：你决定需求与验收，我负责实现与验证。API 已按任务分类并补齐完整示例，见 [文档交付](features/API-DOCS-20261111.md)。FEATURE-013 离线 CLI、FEATURE-019 本机草稿已纳入主目录并完成主机组合回归，见 [首轮集成交付](features/INTEGRATION-20261111-delivery.md)；本轮继续将 FEATURE-014 追踪报告、FEATURE-015 运行预检和 FEATURE-016 节点快照共同纳入主目录，最新验证见 [桌面组合交付](features/DESKTOP-INTEGRATION-20261111-delivery.md)。FEATURE-017 / 018 已共同纳入主目录，并补充 FEATURE-020 / 021 图色与节点交互；下一步准备统一验收包，顺序见 [集成与验收任务](plans/NEXT_ITERATION.md)。原入口、共享文件与可靠性修复见 [11 月 10 日进度与续做](features/ITERATION-20261110-followup.md)。HID 已按用户决定保留为待接入。历史设备与平台结果见 [11 月 8 日交付](features/ITERATION-20261108-delivery.md)，上一轮记录保留在 [11 月 7 日交付](features/ITERATION-20261107-delivery.md)。
+
+本次续做集中修复节点代码插入、长打包名称、版本码复用、并发更新包缓存和 APK 自带工程替换；本地改动、最新验证及数据库迁移要求见 [11 月 8 日续做记录](features/ITERATION-20261108-followup.md)。续做改动尚未提交、推送或发布，不能沿用上一提交的 CI / 设备验收结论。
+
+桌面追踪报告 / 运行预检 / 节点快照已按共享上下文与客户端契约合并；识别资产 / 偏色校准也已共同纳入主目录。本轮按用户要求参考懒人精灵的图色特征模型与布局分析交互，补充采样点重采 / 找色基准、节点层级导航 / 重叠候选 / 快照匹配预览，见 [FEATURE-020](features/FEATURE-020-color-workbench.md)、[FEATURE-021](features/FEATURE-021-node-inspector.md) 与[工具交付](features/TOOLS-OPTIMIZATION-20261111-delivery.md)。下一步冻结同版本验收包，补齐设备与恢复验证。独立工作区通过不等于当前 APK 已包含相应功能，用户业务验收仍待反馈。
+
+后续连续使用修复涵盖图色设备缓存清理时保留本地资产、关闭来源的容量释放、OCR Python 正则保真及节点截图解码 / 尺寸校验，具体行为和本轮验证见[续做交付](features/TOOLS-FOLLOWUP-20261111-delivery.md)。验收包与设备验证仍按原顺序推进。
 
 ## 当前起点
 

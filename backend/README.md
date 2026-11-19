@@ -44,6 +44,7 @@ XScript 的 PC / 服务器端。这里的内容都不在手机上运行。
 - **备份**（`backups/xscript-<time>.tar.gz`，权限 0600）包含数据库的一致性副本（SQLite 在线备份；PostgreSQL 在一个可重复读事务里整库复制成同样的 SQLite 文件。服务运行中都安全）、`keys/private.pem` 以及所有小程序的 `source.zip`。不包含 APK 和构建日志。服务器每天在 `backup_hour` 自动备份一次，保留 `keep_backups` 份（在 系统设置 → 备份与存储 中配置；也可在那里“立即备份”和下载）。请把备份拷贝到其他机器：其中包含签名私钥。
 - **恢复**：先停止服务器，再执行 `python -m xscript_server --data <dir> restore <file>`（`--force` 覆盖已有数据库）。旧版本的备份会自动迁移到新结构。设置了 `XSCRIPT_DATABASE_URL` 时恢复到 PostgreSQL。
 - **升级**：表结构变更是 `xscript_server/migrate.py` 中编号的步骤，启动时自动应用（版本号在 SQLite 的 `PRAGMA user_version`，PostgreSQL 的 `xscript_schema` 表）。来自更新版本的数据库会被拒绝，而不会被损坏。升级前请先备份。
+- **小程序版本码**：迁移 10 增加持久计数，回滚或删除版本后继续递增；迁移从现存版本、操作日志与打包任务恢复历史上限。升级前已删除且所有相关历史也已清理的版本码无法推断。schema 10 不能交给旧后台使用，回退需配套升级前备份或向前修复。
 - **数据保留** 随每日备份一起执行：已完成的打包任务中，除最新的 `keep_pack_jobs` 个以外，其余的 APK 都会删除（任务记录保留）；早于 `audit_days` 的操作日志会删除；过期超过一周的分享链接会删除。设为 0 则全部保留。
 
 ### 打包机（远程打包）
@@ -164,7 +165,7 @@ PYTHONPATH=backend .venv/bin/python -m unittest discover -s backend/tests
 - **`/license/*` 是公开的**，这是有意设计（应用在激活前就要调用）。猜测卡密按 IP 限流；只有有效且未作废的卡密才能拿到签名令牌。
 - **`/pub/*` 按客户端 IP 限流**（每分钟 120 次请求；APK 和包下载每 10 分钟 20 次）。部署在代理后面时，请以 `--behind-proxy` 启动，这样限流针对的是真实客户端 IP，而不是代理。
 - **`/pub/*` 同样是公开的**：`/pub/update` + `/pub/bundle/…` 向打包应用提供小程序的*已发布*版本（热更新；清单用卡密私钥签名，App 会校验 zip 的 sha256），`/pub/d/<token>` 通过分享链接提供 APK。任何知道渠道 id 的人都能下载已发布的包（如果在意，请开启代码保护）；分享链接可以设置过期，也可在控制台删除。
-- **热更新 OSS（可选）**：系统设置 → 备份与存储里启用并配置阿里云 OSS，或使用 `XSCRIPT_OSS_ENABLED=1`、`XSCRIPT_OSS_ENDPOINT`、`XSCRIPT_OSS_BUCKET`、`XSCRIPT_OSS_ACCESS_KEY_ID`、`XSCRIPT_OSS_ACCESS_KEY_SECRET`、`XSCRIPT_OSS_PREFIX`、`XSCRIPT_OSS_PUBLIC_BASE`、`XSCRIPT_OSS_URL_EXPIRE` 环境变量（环境变量优先）。仅热更新 ZIP 会在首次检查新版本时按需上传，App 获取 OSS 临时签名 URL 或自定义 CDN URL；后台 OSS 上传异常会退回本地下载。若用 `XSCRIPT_OSS_PUBLIC_BASE`，请确保该域名允许读取对应对象且已经配置 HTTPS；AccessKey 应限制为目标 Bucket 的最小权限。
+- **热更新 OSS（可选）**：系统设置 → 备份与存储里启用并配置阿里云 OSS，或使用 `XSCRIPT_OSS_ENABLED=1`、`XSCRIPT_OSS_ENDPOINT`、`XSCRIPT_OSS_BUCKET`、`XSCRIPT_OSS_ACCESS_KEY_ID`、`XSCRIPT_OSS_ACCESS_KEY_SECRET`、`XSCRIPT_OSS_PREFIX`、`XSCRIPT_OSS_PUBLIC_BASE`、`XSCRIPT_OSS_URL_EXPIRE` 环境变量。非空环境字段优先，明确 `XSCRIPT_OSS_ENABLED=false` 会覆盖已保存的开启值。保存后可测试随机对象写入、实际下载内容和清理；Secret 不回显，未保存修改不参与测试。已发布热更新 ZIP 会尝试预上传，后续检查仍可按需上传；App 获取 OSS 临时签名 URL 或自定义 CDN URL，服务器上传失败用本地分发。包含本轮修改的新版 App 在下载或校验失败时还会回退原后台一次，两条路径均验证签名清单、大小和摘要。若用 `XSCRIPT_OSS_PUBLIC_BASE`，需验证域名回源与读取；仅配置好不代表连接已通过。完整步骤及接口见[热更新与 OSS 指南](../docs/HOT_UPDATE_OSS.md)，APK 产物不在本期 OSS 范围。
 - **代码保护** 把项目编译为 Python 3.10 字节码（服务器上需要 `python3.10` 或 `XSCRIPT_BUILD_PYTHON`）。它能防止随手复制，但防不了反编译。
 - **打包任务** 会在本机用上传的项目运行 Gradle。只把操作员角色分配给你在这方面信得过的人。上传的 zip 会检查路径穿越、符号链接和大小（上传 256 MB，解压后 512 MB）。Release 签名密码来自环境变量（`XSCRIPT_KEYSTORE`、`XSCRIPT_KEY_ALIAS`、`XSCRIPT_STORE_PASS`、`XSCRIPT_KEY_PASS`），并通过环境变量而不是 argv 传给构建。
 - 请备份数据目录。不要把它提交到 git（`.gitignore` 已覆盖 `xscript-data/`、`keys/`、`*.pem`）。

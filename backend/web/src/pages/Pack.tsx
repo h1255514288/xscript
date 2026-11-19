@@ -57,6 +57,20 @@ export default function PackPage() {
   const items = jobs.data?.items ?? [];
   const running = items.filter((j) => j.status === "running").length;
   const queued = items.filter((j) => j.status === "queued").length;
+  const environmentDesc = info.isError
+    ? "打包环境状态未知，请重试获取。"
+    : !info.data
+      ? "正在获取打包环境…"
+      : info.data.mode === "remote"
+        ? "构建交给打包机，空闲的打包机按顺序领取。"
+        : info.data.mode === "local"
+          ? "构建在服务器上进行，一次一个。"
+          : "构建位置尚未确认。";
+  const queueDesc = jobs.isError
+    ? "记录状态未知"
+    : !jobs.data || jobs.isPlaceholderData
+      ? "正在加载记录…"
+      : `当前页 · 构建中 ${running} · 排队 ${queued}`;
 
   return (
     <>
@@ -64,35 +78,47 @@ export default function PackPage() {
         title="APK 打包"
         desc={
           "把工程构建成独立 App，可内嵌卡密授权、云控连接、热更新和代码保护。" +
-          (info.data?.mode === "remote" ? "构建交给打包机，空闲的打包机按顺序领取。" : "构建在服务器上进行，一次一个。")
+          environmentDesc
         }
         extra={
-          <span className="queue-chip">
-            <span className={"dot" + (running ? " on" : "")} />
-            {running ? `构建中 ${running}` : "空闲"}
-            {queued > 0 && ` · 排队 ${queued}`}
+          <span className="queue-chip" aria-live="polite" title="仅统计当前页记录，不代表全队列状态">
+            <span className={"dot" + (!jobs.isError && !jobs.isPlaceholderData && running ? " on" : "")} />
+            {queueDesc}
           </span>
         }
       />
-      {info.data && !info.data.available && (
+      {info.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          title={info.data ? "打包环境刷新失败" : "打包环境加载失败"}
+          description={`${info.error.message}。请重试获取环境状态，恢复前暂停创建任务，已填写内容会保留。`}
+          action={<Button size="small" loading={info.isFetching} onClick={() => void info.refetch()}>重试环境</Button>}
+        />
+      ) : info.data && !info.data.available && (
         <Alert type="error" showIcon style={{ marginBottom: 16 }} title={"打包不可用：" + info.data.reason} />
       )}
       <Row gutter={[20, 20]}>
         {can("operator") && (
           <Col xs={24} xl={11} xxl={10}>
-            <PackForm info={info.data} onCreated={() => setPage(1)} preset={preset} />
+            <PackForm info={info.isError ? undefined : info.data} onCreated={() => setPage(1)} preset={preset} />
           </Col>
         )}
         <Col xs={24} xl={can("operator") ? 13 : 24} xxl={can("operator") ? 14 : 24}>
           <JobList
             data={jobs.data}
             loading={jobs.isLoading}
+            error={jobs.isError ? jobs.error : null}
+            refreshing={jobs.isFetching}
+            previousPage={jobs.isPlaceholderData}
+            onRetry={() => void jobs.refetch()}
             page={page}
             setPage={setPage}
             onLog={setLogJob}
             onShare={setShareJob}
           />
-          {can("admin") && <WorkersCard mode={info.data?.mode} publicUrl={info.data?.public_url} />}
+          {can("admin") && <WorkersCard mode={info.isError ? undefined : info.data?.mode} publicUrl={info.data?.public_url} />}
         </Col>
       </Row>
       <LogDrawer job={logJob} onClose={() => setLogJob(null)} />
@@ -104,6 +130,10 @@ export default function PackPage() {
 function JobList({
   data,
   loading,
+  error,
+  refreshing,
+  previousPage,
+  onRetry,
   page,
   setPage,
   onLog,
@@ -111,6 +141,10 @@ function JobList({
 }: {
   data?: Page<PackJob>;
   loading: boolean;
+  error: Error | null;
+  refreshing: boolean;
+  previousPage: boolean;
+  onRetry: () => void;
   page: number;
   setPage: (p: number) => void;
   onLog: (j: PackJob) => void;
@@ -125,18 +159,42 @@ function JobList({
   const items = data?.items ?? [];
 
   return (
-    <Card title="打包记录" className="table-card" extra={data && data.total > 0 && <span className="muted">共 {data.total} 个</span>}>
+    <Card title="打包记录" className="table-card" extra={
+      <Space wrap>
+        {data && data.total > 0 && <span className="muted">共 {data.total} 个</span>}
+        <Button size="small" loading={refreshing} onClick={onRetry}>刷新记录</Button>
+      </Space>
+    }>
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ margin: 16 }}
+          title={data ? "打包记录刷新失败" : "打包记录加载失败"}
+          description={`${error.message}。${data ? "下方保留上次成功加载的结果，状态可能已变化。" : "暂时无法确认任务状态，请重试。"}`}
+          action={<Button size="small" loading={refreshing} onClick={onRetry}>重试记录</Button>}
+        />
+      )}
+      {previousPage && (
+        <Alert type="info" showIcon style={{ margin: 16 }} title={`正在加载第 ${page} 页，下方暂时显示上一页记录。`} />
+      )}
       {loading ? (
         <div style={{ padding: 20 }}>
           <Skeleton active avatar paragraph={{ rows: 2 }} />
         </div>
+      ) : !data ? (
+        page > 1 && <div style={{ padding: "0 16px 16px" }}><Button onClick={() => setPage(1)}>返回第一页</Button></div>
       ) : items.length === 0 ? (
         <div className="job-empty">
           <span className="icon-badge gray">
             <AndroidOutlined />
           </span>
-          <b>还没有打包记录</b>
-          <span className="muted">在左侧选择工程、填写包名后点「开始打包」。构建完成后可以在这里下载 APK，或生成下载链接分发给用户。</span>
+          <b>{error ? "上次加载时没有打包记录" : page > 1 ? "当前页没有打包记录" : "还没有打包记录"}</b>
+          {page > 1 ? (
+            <Button onClick={() => setPage(1)}>返回第一页</Button>
+          ) : (
+            <span className="muted">{can("operator") ? "选择工程并确认打包参数后创建任务。" : "管理员或操作员创建任务后会显示在这里。"}构建完成后可以在这里下载 APK。</span>
+          )}
         </div>
       ) : (
         <ul className="job-list">

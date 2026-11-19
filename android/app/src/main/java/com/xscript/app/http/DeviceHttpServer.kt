@@ -28,6 +28,11 @@ class DeviceHttpServer(
 
     override fun serve(session: IHTTPSession): Response {
         val headers = session.headers ?: emptyMap()
+        val connection = HttpBodyConnection(headers, session.inputStream)
+        return connection.finish(serveChecked(session, headers, connection.inputStream))
+    }
+
+    private fun serveChecked(session: IHTTPSession, headers: Map<String, String>, input: InputStream): Response {
         val method = session.method?.name ?: "GET"
         val path = session.uri ?: "/"
         val remote = headers["remote-addr"].orEmpty()
@@ -45,12 +50,12 @@ class DeviceHttpServer(
             HttpGuard.Verdict.OK -> Unit
         }
         val authed = !required || HttpGuard.matches(HttpGuard.presented(headers), code)
-        if (path.trimEnd('/') == "/pair") return pair(session, method, headers, remote, required, code)
+        if (path.trimEnd('/') == "/pair") return pair(session, method, headers, remote, required, code, input)
         if (method == "GET" && path.trimEnd('/') == "/screen/stream") return stream(session)
         val len = headers["content-length"]?.toLongOrNull() ?: 0L
         if (len > MAX_BODY) return error(Response.Status.PAYLOAD_TOO_LARGE, "body too large")
         val body = try {
-            readBody(session.inputStream, len)
+            readBody(input, len)
         } catch (e: Exception) {
             return error(Response.Status.BAD_REQUEST, "body read failed: ${e.message}")
         }
@@ -150,7 +155,7 @@ class DeviceHttpServer(
      * `GET /pair` the pairing page (or `?code=…` to pair from a link), `POST /pair {"code": …}`.
      * Success sets the `xs_pair` cookie for the device's own web tools.
      */
-    private fun pair(session: IHTTPSession, method: String, headers: Map<String, String>, remote: String, required: Boolean, code: String): Response {
+    private fun pair(session: IHTTPSession, method: String, headers: Map<String, String>, remote: String, required: Boolean, code: String, input: InputStream): Response {
         val parms = session.parms ?: emptyMap()
         val next = parms["next"]?.takeIf { it.startsWith("/") && !it.startsWith("//") && !it.startsWith("/\\") } ?: "/tools/"
         val given = when (method) {
@@ -158,7 +163,11 @@ class DeviceHttpServer(
                 if (!HttpGuard.isJson(headers["content-type"])) return error(Response.Status.UNSUPPORTED_MEDIA_TYPE, "expected application/json")
                 val len = headers["content-length"]?.toLongOrNull() ?: 0L
                 if (len > 4096) return error(Response.Status.PAYLOAD_TOO_LARGE, "body too large")
-                val text = String(readBody(session.inputStream, len).bytes(), Charsets.UTF_8)
+                val text = try {
+                    String(readBody(input, len).bytes(), Charsets.UTF_8)
+                } catch (e: Exception) {
+                    return error(Response.Status.BAD_REQUEST, "body read failed: ${e.message}")
+                }
                 try { JSONObject(text.ifBlank { "{}" }).optString("code") } catch (_: Exception) { return error(Response.Status.BAD_REQUEST, "invalid json") }
             }
             else -> parms["code"]
