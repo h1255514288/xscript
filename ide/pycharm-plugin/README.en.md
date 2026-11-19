@@ -70,4 +70,8 @@ cd ide/pycharm-plugin
 ./gradlew runIde -PrunIdeProject=/path/to/project   # sandbox PyCharm under .intellijPlatform/sandbox; your installed IDEs are untouched
 ```
 
+If Gradle cannot provision the Java toolchain, point `JAVA_HOME` to a local JDK 21 with `javac` and run `./gradlew` from Bash (Git Bash on Windows). If `python3` is unavailable on Windows, set `XSCRIPT_TEST_PYTHON` to the actual `python.exe` used to start the test mock device.
+
+If only `cache-redirector.jetbrains.com` fails to resolve, append `-Porg.jetbrains.intellij.platform.useCacheRedirector=false` to use JetBrains' direct repositories without changing `platformVersion`. Use `--offline` only after the dependencies are cached.
+
 `src/main/resources/templates.json` is generated from the VS Code extension's `src/newProject.ts` by `ide/vscode-extension/scripts/export-templates.js`; CI checks it with `--check`.
