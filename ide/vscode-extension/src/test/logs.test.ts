@@ -127,8 +127,9 @@ test("device errors carry the device's message; run of a missing project is data
   await assert.rejects(dead.status(), (e: unknown) => /ECONNREFUSED|fetch failed|timed out/.test(describeError(e)));
 });
 
-test("collectFiles: non-UTF-8 text goes as base64, symlinks and dotfiles are skipped", () => {
+test("collectFiles: non-UTF-8 text goes as base64 and dotfiles are skipped", (t) => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "xs-ext2-"));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
   const proj = path.join(ws, "p");
   fs.mkdirSync(path.join(proj, "node_modules", "x"), { recursive: true });
   fs.mkdirSync(path.join(proj, ".git"));
@@ -138,12 +139,26 @@ test("collectFiles: non-UTF-8 text goes as base64, symlinks and dotfiles are ski
   fs.writeFileSync(path.join(proj, "node_modules", "x", "i.js"), "x");
   fs.writeFileSync(path.join(proj, ".git", "HEAD"), "x");
   fs.writeFileSync(path.join(proj, "m.pyo"), "x");
-  fs.writeFileSync(path.join(ws, "secret.txt"), "TOP");
-  fs.symlinkSync(path.join(ws, "secret.txt"), path.join(proj, "link.txt"));
   const files = collectFiles(proj);
   assert.deepEqual(files.map((f) => f.path), ["__init__.py", "data.JSON", "latin1.txt"]);
   assert.equal(files.find((f) => f.path === "latin1.txt")!.encoding, "base64");
   assert.equal(files.find((f) => f.path === "data.JSON")!.encoding, "utf-8", "extension match is case-insensitive");
   assert.equal(findProjectRoot(path.join(proj, "nope", "deeper.py"), ws), proj, "a not-yet-existing path resolves via its parent");
-  fs.rmSync(ws, { recursive: true, force: true });
+});
+
+test("collectFiles: project symlinks are not followed", (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "xs-ext-link-"));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const proj = path.join(ws, "p");
+  fs.mkdirSync(proj);
+  fs.writeFileSync(path.join(proj, "__init__.py"), "print(1)\n");
+  fs.writeFileSync(path.join(ws, "outside.txt"), "outside the project");
+  try {
+    fs.symlinkSync(path.join(ws, "outside.txt"), path.join(proj, "link.txt"));
+  } catch (err) {
+    if (process.platform !== "win32" || (err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    t.skip("Windows does not grant permission to create symlinks");
+    return;
+  }
+  assert.deepEqual(collectFiles(proj).map((file) => file.path), ["__init__.py"]);
 });

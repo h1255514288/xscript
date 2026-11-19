@@ -64,5 +64,12 @@ jobs:
           cache-dependency-path: ide/vscode-extension/package-lock.json
       - name: Install Python and extension dependencies
         run: python scripts/dev.py setup python extension
-      - name: Run native Windows checks (POSIX worker tests remain in Linux CI)
-        run: python scripts/dev.py check python extension webide
+      - name: Run native Windows backend and extension checks (POSIX worker tests remain in Linux CI)
+        run: python scripts/dev.py check python extension
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.10'
+      - name: Run Web IDE with its vision runtime dependencies
+        run: |
+          python scripts/dev.py setup webide
+          python scripts/dev.py check webide

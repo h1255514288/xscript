@@ -20,13 +20,13 @@ PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def test_builtin_specs_match_the_schema_and_do_not_share_aliases():
-    schema = json.loads((ROOT / "schema" / "nodespec.schema.json").read_text())
+    schema = json.loads((ROOT / "schema" / "nodespec.schema.json").read_text(encoding="utf-8"))
     validator = jsonschema.Draft202012Validator(schema)
     aliases: dict[str, str] = {}
     files = sorted(BUILTIN.glob("*.json"))
     assert len(files) >= 8
     for path in files:
-        spec = json.loads(path.read_text())
+        spec = json.loads(path.read_text(encoding="utf-8"))
         validator.validate(spec)
         alias = spec["dsl"]["alias"]
         assert alias not in aliases, alias
@@ -56,17 +56,17 @@ def test_generated_call_nodes_match_the_runtime_and_the_status_table():
     gen = _generator()
     specs, skipped = gen.collect()
     assert gen.check(specs, skipped) == []
-    schema = json.loads((ROOT / "schema" / "nodespec.schema.json").read_text())
+    schema = json.loads((ROOT / "schema" / "nodespec.schema.json").read_text(encoding="utf-8"))
     validator = jsonschema.Draft202012Validator(schema)
     aliases = {}
     for path in sorted(BUILTIN.glob("*.json")):
-        spec = json.loads(path.read_text())
+        spec = json.loads(path.read_text(encoding="utf-8"))
         aliases[spec["dsl"]["alias"]] = spec["type"]
     files = sorted(p for p in GENERATED.glob("*.json") if not p.name.startswith("_"))
     assert len(files) == len(specs) and len(files) > 100
     builtin_types = {p.stem for p in BUILTIN.glob("*.json")}
     for path in files:
-        spec = json.loads(path.read_text())
+        spec = json.loads(path.read_text(encoding="utf-8"))
         validator.validate(spec)
         assert spec["type"] not in builtin_types
         alias = spec["dsl"]["alias"]
@@ -79,10 +79,10 @@ def test_generated_call_nodes_match_the_runtime_and_the_status_table():
             pin = name[2:] if name.startswith("p_") else name
             assert name in allowed or pin in pins, spec["type"]
         assert "eval(" not in spec["py"]["stmt"] and ".exec(" not in spec["py"]["stmt"]
-    swipe = json.loads((GENERATED / "action.swipe.json").read_text())
+    swipe = json.loads((GENERATED / "action.swipe.json").read_text(encoding="utf-8"))
     assert swipe["py"]["stmt"] == "{id} = action.swipe({x1}, y1={y1}, x2={x2}, y2={y2}, dur={dur})"
     assert swipe["inputs"][-1]["default"] == 300
-    within = json.loads((GENERATED / "node.Selector.within.json").read_text())
+    within = json.loads((GENERATED / "node.Selector.within.json").read_text(encoding="utf-8"))
     assert within["py"]["stmt"] == "{id} = node.Selector.within({p_node})"
     assert not (GENERATED / "action.click.json").exists()
     rows = gen.status_rows((REPO / "docs" / "功能对照.md").read_text(encoding="utf-8"))

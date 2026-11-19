@@ -52,7 +52,7 @@ def test_resolve_static_blocks_every_traversal_spelling(tmp_path, path):
     (root / "index.html").write_text("ok")
     (tmp_path / "secret").write_text("TOP SECRET")
     r = resolve_static(root, path)
-    assert r is None or r.read_text() != "TOP SECRET"
+    assert r is None or r.read_text(encoding="utf-8") != "TOP SECRET"
     assert r is None or root.resolve() in r.resolve().parents
 
 
@@ -72,7 +72,7 @@ def test_frontend_source_has_no_network_primitives():
     pat = re.compile(r"\b(fetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|navigator\.serviceWorker)")
     hits = []
     for f in FRONTEND_SRC.rglob("*.ts*"):
-        for i, line in enumerate(f.read_text().splitlines(), 1):
+        for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("//")[0]
             if pat.search(code):
                 hits.append("%s:%d: %s" % (f.relative_to(REPO), i, line.strip()))
@@ -81,7 +81,7 @@ def test_frontend_source_has_no_network_primitives():
 
 def test_frontend_never_uses_dangerous_html_or_eval():
     pat = re.compile(r"dangerouslySetInnerHTML|\beval\s*\(|new Function\s*\(|innerHTML\s*=|document\.write")
-    hits = [str(f.relative_to(REPO)) for f in FRONTEND_SRC.rglob("*.ts*") if pat.search(f.read_text())]
+    hits = [str(f.relative_to(REPO)) for f in FRONTEND_SRC.rglob("*.ts*") if pat.search(f.read_text(encoding="utf-8"))]
     assert hits == []
 
 
@@ -90,7 +90,7 @@ def test_built_bundle_contains_no_remote_origins():
 
     if not BUILT.exists():
         pytest.skip("frontend not built")
-    text = "".join(p.read_text(errors="ignore") for p in BUILT.parent.rglob("*") if p.is_file() and p.suffix in (".js", ".css", ".html"))
+    text = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in BUILT.parent.rglob("*") if p.is_file() and p.suffix in (".js", ".css", ".html"))
     urls = set(re.findall(r"https?://[^\s\"'`)<>]+", text))
     allowed = ("http://www.w3.org/", "https://react.dev", "http://localhost", "https://reactjs.org", "https://github.com/facebook/react")
     # Monaco's bundle carries help/license/issue links as text (shown as links, never fetched: CSP connect-src 'none').
@@ -105,6 +105,10 @@ def test_built_bundle_contains_no_remote_origins():
         "https://tailwindcss.com",
         # React Flow: the attribution link, the Pro link and the error-doc link in its dev warnings (text, never fetched).
         "https://reactflow.dev", "https://pro.reactflow.dev", "https://reactflow.dev/error#001",
+        # @xyflow 12.12 adds an attribution query and a trailing slash in warning text.
+        # Its error001 helper interpolates the library name (react/svelte); Vite minifies it to e.
+        "https://reactflow.dev?utm_source=attribution", "https://reactflow.dev/",
+        "https://${e}flow.dev/error#001",
         # Our "can't connect" checklist, linked from connection error banners (clicked -> system browser, never fetched).
         "https://github.com/JackLuguibin/xscript/blob/main/docs/TROUBLESHOOTING.md",
     }

@@ -26,7 +26,7 @@ def test_finished_queued_file_request_does_not_open_a_dialog(monkeypatch, kind, 
     if kind == "save":
         dialogs.FileSaver(None)._show(future, "Save", "report.zip", "Zip (*.zip)")
     else:
-        dialogs.FileOpener(None)._show(future, "Open", "XScript nodes (*.xscript-nodes.json)")
+        dialogs.FileOpener(None)._show(future, "Open", "", "XScript nodes (*.xscript-nodes.json)")
     assert calls == []
     assert future.cancelled() if state == "cancelled" else future.result() == "previous result"
 
@@ -50,5 +50,5 @@ def test_cancellation_while_dialog_is_open_does_not_complete_cancelled_future(mo
     if kind == "save":
         dialogs.FileSaver(None)._show(future, "Save", "report.zip", "Zip (*.zip)")
     else:
-        dialogs.FileOpener(None)._show(future, "Open", "XScript nodes (*.xscript-nodes.json)")
+        dialogs.FileOpener(None)._show(future, "Open", "", "XScript nodes (*.xscript-nodes.json)")
     assert future.cancelled()

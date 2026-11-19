@@ -28,7 +28,7 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    paths: [".github/workflows/release.yml", "desktop/app/packaging/**"]
+    paths: [".github/workflows/release.yml", "desktop/app/packaging/**", "desktop/electron/**"]
   workflow_dispatch:
     inputs:
       perf_apk:
@@ -54,7 +54,7 @@ jobs:
   desktop:
     name: desktop dmg (macOS arm64)
     if: ${{ !inputs.perf_apk }}
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     permissions:
       contents: read
@@ -65,26 +65,29 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: Version matches the tag
         if: github.event_name == 'push'
         run: |
           V="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/app/pyproject.toml)"
           [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "::error::desktop/app/pyproject.toml version $V does not match $GITHUB_REF_NAME"; exit 1; }
-      - name: Build XScript.app (re-sealed ad-hoc signature, verified)
+      - name: Build Electron app and Python sidecar
+        env:
+          XSCRIPT_UPDATE_PUBKEY: ${{ vars.DESKTOP_UPDATE_PUBLIC_KEYS }}
         run: |
+          uv venv -p 3.10 desktop/app/.venv
+          uv pip install -p desktop/app/.venv/bin/python -e 'desktop/app[electron-build]'
           (cd desktop/frontend && npm ci)
-          bash desktop/app/packaging/build_macos_app.sh
-      - name: Self-test the bundle
-        run: desktop/app/dist/XScript.app/Contents/MacOS/XScript --selftest
-      - name: Build the dmg and verify the signature inside it
-        run: bash desktop/app/packaging/build_macos_dmg.sh
-      - name: The dmg opens (copy the app out, --selftest directly and through LaunchServices)
-        run: bash desktop/app/packaging/check_macos_dmg.sh desktop/app/dist/xscript-desktop-v*-macos-arm64.dmg
+          (cd desktop/electron && npm ci && npm test && npm run dist)
+      - name: Smoke-test the packaged Electron app
+        run: desktop/electron/dist/mac-arm64/XScript.app/Contents/MacOS/XScript --smoke
+      - name: Rehearse signed Electron update and relaunch in a temporary install
+        if: github.event_name != 'push'
+        run: desktop/app/.venv/bin/python scripts/electron_update_e2e.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-dmg
-          path: desktop/app/dist/*.dmg
+          path: desktop/electron/dist/*.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -108,7 +111,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
       - name: Version matches the tag
@@ -116,16 +119,20 @@ jobs:
         run: |
           V="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/app/pyproject.toml)"
           [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "::error::desktop/app/pyproject.toml version $V does not match $GITHUB_REF_NAME"; exit 1; }
-      - name: Build XScript (PyInstaller onedir) and the Inno Setup installer (not code-signed)
+      - name: Build Electron installer and Python sidecar
+        env:
+          XSCRIPT_UPDATE_PUBKEY: ${{ vars.DESKTOP_UPDATE_PUBLIC_KEYS }}
         run: |
+          python -m venv desktop/app/.venv
+          desktop/app/.venv/Scripts/python.exe -m pip install -e 'desktop/app[electron-build]'
           (cd desktop/frontend && npm ci)
-          bash desktop/app/packaging/build_windows.sh
-      - name: Install silently into a temp folder, --selftest the installed exe, uninstall
-        run: bash desktop/app/packaging/check_windows_install.sh desktop/app/dist/xscript-desktop-v*-windows-x64-setup.exe
+          (cd desktop/electron && npm ci && npm test && npm run dist)
+      - name: Smoke-test the packaged Electron app
+        run: desktop/electron/dist/win-unpacked/XScript.exe --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows-setup
-          path: desktop/app/dist/*-setup.exe
+          path: desktop/electron/dist/*-setup.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -141,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -221,16 +228,16 @@ jobs:
             printf 'keyPassword=%s\n' "$KP"
           } > "$RUNNER_TEMP/keys/release.properties"
           echo "XSCRIPT_SIGNING_FILE=$RUNNER_TEMP/keys/release.properties" >> "$GITHUB_ENV"
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: wrapper
       - name: Build and verify com.xscript.app.perf
@@ -317,11 +324,11 @@ jobs:
           } > "$RUNNER_TEMP/keys/release.properties"
           echo "XSCRIPT_SIGNING_FILE=$RUNNER_TEMP/keys/release.properties" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -329,7 +336,7 @@ jobs:
           node-version: "22"
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: wrapper
 
@@ -370,9 +377,10 @@ jobs:
       - name: Desktop update feed (only with the update key in Secrets and its public key in the client)
         env:
           UK: ${{ secrets.DESKTOP_UPDATE_KEY }}
+          XSCRIPT_UPDATE_PUBKEY: ${{ vars.DESKTOP_UPDATE_PUBLIC_KEYS }}
         run: |
-          if [ -z "$UK" ] || grep -q '^UPDATE_PUBLIC_KEYS: tuple\[str, \.\.\.\] = ()' desktop/app/xscript_desktop/services/updater.py; then
-            echo "::notice::no desktop update feed: DESKTOP_UPDATE_KEY secret or the client's UPDATE_PUBLIC_KEYS is not set up"
+          if [ -z "$UK" ] || [ -z "$XSCRIPT_UPDATE_PUBKEY" ]; then
+            echo "::notice::no desktop update feed: DESKTOP_UPDATE_KEY secret or DESKTOP_UPDATE_PUBLIC_KEYS variable is not set up"
             exit 0
           fi
           python -m pip install -q httpx "cryptography>=42"
@@ -382,6 +390,13 @@ jobs:
             dist/release/xscript-desktop-${TAG}-*-setup.exe --version "${TAG#v}" --key "$RUNNER_TEMP/update.key" \
             --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           rm -f "$RUNNER_TEMP/update.key"
+          PYTHONPATH=desktop/app python - <<'PYVERIFY'
+          from pathlib import Path
+          from xscript_desktop.services.updater import trusted_keys, verify_signature
+          root = Path("dist/release")
+          verify_signature((root / "desktop-update.json").read_bytes(),
+                           (root / "desktop-update.json.sig").read_bytes(), trusted_keys())
+          PYVERIFY
 
       - name: Re-verify the files that will be published
         working-directory: dist/release

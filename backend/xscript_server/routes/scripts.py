@@ -16,13 +16,13 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from .. import licensing
+from .. import licensing, update_storage
 from .. import oss as objectstore
 from .. import scripts as store
 from ..audit import get_settings
@@ -436,7 +436,7 @@ def check_update(request: Request, response: Response, channel: str = "", code: 
     download_url = local_url
     try:
         oss_config = objectstore.from_settings(c.config, settings)
-        if oss_config.active:
+        if c.config.update_storage.provider == "local" and oss_config.active:
             download_url = objectstore.publish(
                 oss_config, bundle_path, objectstore.bundle_key(oss_config, sc.channel, v.version_code, digest),
             )
@@ -445,19 +445,29 @@ def check_update(request: Request, response: Response, channel: str = "", code: 
         # Do not expose SDK exceptions: they may contain signed URLs or credentials.
         log.warning("热更新包上传 OSS 失败，回退到本地下载（%s）", type(e).__name__)
     return {"update": True, "manifest": licensing.sign(c.key, manifest), "notes": v.notes,
-            "url": download_url, "fallback_url": local_url}
+            "url": download_url, "fallback_url": (local_url + "?source=true"
+                if c.config.update_storage.provider != "local" else local_url)}
 
 
 @public.get("/bundle/{channel}/{code}.zip", dependencies=[Depends(apk_limit)])
-def get_bundle(channel: str, code: int, request: Request, s: Session = Depends(db_session)):
+def get_bundle(channel: str, code: int, request: Request, s: Session = Depends(db_session), source: bool = False):
     sc = s.scalar(select(Script).where(Script.channel == channel))
     v = s.scalar(select(ScriptVersion).where(ScriptVersion.script_id == sc.id, ScriptVersion.version_code == code)) \
         if sc else None
     # Only the current version is served: unpublished code stays private.
     if sc is None or v is None or v.id != sc.current_version_id:
         raise HTTPException(404, "not found")
-    path, _, _ = store.bundle(ctx(request).config, sc.id, v.id, sc.protect)
+    config = ctx(request).config
+    path, digest, _ = store.bundle(config, sc.id, v.id, sc.protect)
+    url = None
+    if not source:
+        try:
+            url = update_storage.download_url(config.update_storage, path, digest)
+        except update_storage.StorageError:
+            log.warning("热更新云存储暂不可用，回退到本源下载")
     v.downloads += 1
     s.commit()
+    if url:
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
     return FileResponse(path, media_type="application/zip", filename="%s-%d.zip" % (sc.project_name, code),
                         headers={"Cache-Control": "no-store"})

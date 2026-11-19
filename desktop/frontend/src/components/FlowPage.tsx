@@ -43,6 +43,8 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select } from "./ui/select";
 import { Textarea } from "./ui/textarea";
+import { FlowDelivery } from "./FlowDelivery";
+import { alignNodes, type AlignMode } from "../flow/align";
 
 class CanvasBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -688,7 +690,7 @@ function bootFlow(): { sync: ReturnType<typeof createDslSync>; text: string; err
     layout: kept ? retainLayout(kept.layout, sync.graph) : null };
 }
 
-export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {}) {
+export function FlowPage({ initialLayout, onDirtyChange }: { initialLayout?: FlowLayout; onDirtyChange?: (dirty: boolean) => void } = {}) {
   const services = useContext(ServicesContext);
   const specs = useMemo(() => builtinSpecs(), []);
   const [follow, setFollow] = useState(false);
@@ -746,7 +748,9 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
   const [traceNow, setTraceNow] = useState(() => Date.now());
   const [trial, setTrial] = useState<{ code: string; line: string; busy?: boolean } | null>(null);
   const stepTicket = useRef(0);
-  const [onDevice, setOnDevice] = useState<{ project: string; devId: string } | null>(null);
+  const [onDevice, setOnDevice] = useState<{ project: string; devId: string; selectionAtDelivery?: string } | null>(null);
+  // Delivery can intentionally target a different device. A later device selection takes precedence.
+  const followDevice = onDevice && onDevice.selectionAtDelivery === devId ? onDevice.devId : devId;
   // The map of the traced build last sent to the device. Kept after the run ends (an error usually ends it) and
   // after later edits, because the device keeps running that build until the next deploy.
   const [deployedMap, setDeployedMap] = useState<FlowSourceMap | null>(null);
@@ -898,24 +902,33 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
   }, [services, hasShared]);
 
   useEffect(() => {
-    if (!follow || !services || !devId) return;
+    if (!follow || !services || !followDevice) return;
+    const logDevice = followDevice;
+    if (logDeviceId.current && logDeviceId.current !== logDevice) {
+      logDeviceId.current = "";
+      logCursor.current = emptyLogCursor();
+      setTraceLog("");
+      setUserLog([]);
+      setTraceDeviceId("");
+      setIncludeDeviceEvidence(false);
+    }
     let stop = false;
     let timer: number | undefined;
     const tick = async () => {
       try {
         const revision = logRevision.current;
-        const cursor = logDeviceId.current === devId ? logCursor.current : emptyLogCursor();
-        const page = await services.api.logs(devId, cursor.next ?? 0);
+        const cursor = logDeviceId.current === logDevice ? logCursor.current : emptyLogCursor();
+        const page = await services.api.logs(logDevice, cursor.next ?? 0);
         if (stop) return;
         if (revision === logRevision.current) {
           const next = followLogs(cursor, page);
           logCursor.current = next;
-          logDeviceId.current = devId;
+          logDeviceId.current = logDevice;
           setTraceLog(next.trace);
           setTraceAt(Date.now());
           setTraceNow(Date.now());
           setUserLog(next.user);
-          setTraceDeviceId(devId);
+          setTraceDeviceId(logDevice);
           setTraceSource("device-follow");
         }
       } catch {
@@ -928,7 +941,7 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
       stop = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [follow, services, devId]);
+  }, [follow, services, followDevice]);
 
   const exportReport = async () => {
     if (!services?.inShell || reportBusy.current) return;
@@ -2028,6 +2041,20 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
     return title && title !== id ? title : "";
   };
   return (
+    <div className="flow-workspace">
+      {services && <FlowDelivery graph={graph} layout={layout} text={text} breaks={breaks} currentDevice={devId} onDirtyChange={onDirtyChange} onPick={setPicked} onRemoveBreakpoint={node => setBreaks(current => current.filter(bp => bp.node !== node))} onRun={(id, project, map, cursor) => {
+        logRevision.current += 1;
+        logDeviceId.current = id;
+        logCursor.current = { ...emptyLogCursor(), next: cursor };
+        setTraceLog("");
+        setUserLog([]);
+        setTraceDeviceId("");
+        setIncludeDeviceEvidence(false);
+        setDeployedBuild(null);
+        setDeployedMap(map);
+        setOnDevice({ devId: id, project, selectionAtDelivery: devId });
+        setFollow(true);
+      }} onOpen={(next, position) => {checkpoint(); restore({graph: next, text: printFlow(next), layout: position});}} />}
     <div className="flow-page" data-library={libraryShown(library, narrow) ? "open" : "closed"} data-inspector={inspectorOpen ? "open" : "closed"}>
       <div className="flow-canvas" aria-label={t.flow.nodes} data-snap={snap ? "on" : "off"} data-flowing={tracePicture && flowEdges(tracePicture.running, graph.nodes.length, reducedMotion) ? tracePicture.running ?? "" : ""}>
         <nav className="flow-scope" aria-label={t.flow.scope}>
@@ -2314,6 +2341,13 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
           <Button variant="toolbar" type="button" onClick={collapseSelection} disabled={!picked.some((id) => layout.nodes[id])}>
             {t.flow.collapse}
           </Button>
+          <Select aria-label={getLanguage() === "en" ? "Align selected nodes" : "对齐选中节点"} value="" disabled={picked.length < 2} onChange={event => {
+            const next = alignNodes(layoutRef.current, picked, event.target.value as AlignMode, measured);
+            if (next !== layoutRef.current) {checkpoint(); layoutRef.current = next; setLayout(next);}
+          }}>
+            <option value="">{getLanguage() === "en" ? "Align / distribute" : "对齐 / 分布"}</option>
+            {([['left', '左对齐', 'Left'], ['right', '右对齐', 'Right'], ['top', '上对齐', 'Top'], ['bottom', '下对齐', 'Bottom'], ['horizontal', '水平分布', 'Distribute horizontally'], ['vertical', '垂直分布', 'Distribute vertically']] as const).map(([id, zh, en]) => <option key={id} value={id}>{getLanguage() === "en" ? en : zh}</option>)}
+          </Select>
           <Button variant="toolbar" type="button" onClick={fold} disabled={picked.length < 1}>
             {t.flow.fold}
           </Button>
@@ -2867,6 +2901,7 @@ export function FlowPage({ initialLayout }: { initialLayout?: FlowLayout } = {})
           </div>
         ) : null}
       </section>
+    </div>
     </div>
   );
 }

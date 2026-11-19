@@ -11,6 +11,7 @@ be rebuilt and are large.
 from __future__ import annotations
 
 from contextlib import closing
+
 import io
 import json
 import os

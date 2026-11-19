@@ -57,14 +57,14 @@ def prepare(sh, qtbot, theme: str, size=(1100, 720), devices=DEVICES, adb_missin
 
 def connect_and_shoot(sh, qtbot):
     sh.click(qtbot, "连接 emulator-5554")
-    sh.wait_text(qtbot, "在线")
+    sh.wait_device_state(qtbot, "adb:emulator-5554", "在线")
     sh.click(qtbot, "adb:emulator-5554 的详情")  # the compact card folds the screenshot under 详情
     sh.click(qtbot, "刷新截图")
     sh.wait_js(qtbot, "(() => { const i = document.querySelector('img[alt=\"截图\"]'); return i && i.complete && i.naturalWidth > 0; })()", timeout=10000)
 
 
 def settle(sh, qtbot):
-    sh._eval(qtbot, "document.activeElement && document.activeElement.blur(); 0")
+    sh._eval(qtbot, "document.activeElement && document.activeElement.blur(); document.querySelectorAll('.overlay-panel').forEach(e => { e.scrollTop = 0; e.style.scrollbarWidth = 'none'; }); 0")
     qtbot.wait(600)  # card-in / fade transitions
 
 
@@ -112,7 +112,7 @@ def test_v_screenshot_failure_state(vis, qtbot):
     vis.wait_text(qtbot, "emulator-5554")
     vis.fake_device.screen_mode = "503"
     vis.click(qtbot, "连接 emulator-5554")
-    vis.wait_text(qtbot, "在线")
+    vis.wait_device_state(qtbot, "adb:emulator-5554", "在线")
     vis.click(qtbot, "adb:emulator-5554 的详情")
     vis.click(qtbot, "刷新截图")
     vis.wait_text(qtbot, "截图失败")
@@ -150,3 +150,20 @@ def test_v_flow_page(vis, qtbot, theme, width):
     assert vis.js(qtbot, "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1") is True
     assert vis.js(qtbot, "document.querySelector('.react-flow__minimap') !== null") is True
     verify("flow-%d-%s" % (width, theme), vis, qtbot)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_v_cloud_management(vis, qtbot, theme):
+    """Cloud overview on the real shell, using a credential-free backend fixture."""
+    from .fake_backend import FakeBackend, ORIGIN
+    prepare(vis, qtbot, theme, size=(1280, 800))
+    backend = FakeBackend()
+    backend.routes = [route for route in backend.routes if route[1].pattern != "^/api/scripts$"]
+    backend.route("GET", r"/scripts", "viewer", lambda *_: {"items": [
+        {"id": 1, "name": "签到助手", "project_name": "daily_signin", "description": "跨设备流程", "protect": False}]})
+    vis.ctx.cloud.transport = backend.transport()
+    vis.run_async(vis.ctx.cloud.connect(ORIGIN, "xsk_admin"))
+    vis.click(qtbot, "云控")
+    vis.click(qtbot, "概览")
+    vis.wait_text(qtbot, "24 小时内活跃")
+    verify("cloud-management-" + theme, vis, qtbot)

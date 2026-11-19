@@ -105,6 +105,25 @@ class GPCompatTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gp.run(packed, self.image)
 
+    def test_replacing_same_named_archive_reloads_package_and_submodule(self):
+        def write_package(path, value):
+            with zipfile.ZipFile(path, "w") as export:
+                export.writestr("as_gp_demo/__init__.py", "from .worker import gp\n")
+                export.writestr("as_gp_demo/worker.py", f"def gp(image): return {value!r}\n")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            second = root / "another" / "demo.gp"
+            second.parent.mkdir()
+            first = root / "demo.gp"
+            write_package(first, "first")
+            write_package(second, "other")
+            self.assertEqual(gp.run(first, self.image), "first")
+            self.assertEqual(gp.run(second, self.image), "other")
+            write_package(first, "replacement")
+            self.assertEqual(gp.run(first, self.image), "replacement")
+            self.assertEqual(gp.run(second, self.image), "other")
+
     def test_contour_algorithms_and_filters(self):
         for algo in ("canny", "sobel", "laplacian", "adaptive"):
             with self.subTest(algo=algo):

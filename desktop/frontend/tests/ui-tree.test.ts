@@ -16,7 +16,7 @@ it("keeps copied node code valid for control characters, emoji and the captured 
   const value = "\x00\t\b\x1f\x7f\n\r'\\中文😀\ud800";
   const result = execFileSync(pythonCommand, ["-c", "import ast,json,sys; print(json.dumps(ast.literal_eval(sys.stdin.read()),ensure_ascii=True))"], { input: pyStr(value), encoding: "utf8" });
   expect(JSON.parse(result)).toBe(value);
-  expect(selectorCode(child, [child], 1)).toContain("node.Selector(1)");
+  expect(selectorCode(child, [child], 1)).toContain("node.Selector(mode=1)");
   expect(selectorCode(child, [child])).toContain("node.Selector()");
 });
 const parent: UiNode = {
@@ -88,3 +88,16 @@ describe("ui tree", () => {
   });
 });
 
+
+it("keeps every node in large trees and only marks real truncation", () => {
+  const nodes = Array.from({ length: 650 }, (_, i) => ({ path: `0/${i}`, text: `node ${i}` }));
+  expect(flattenTree(nodes)).toHaveLength(650);
+  expect(flattenTree(nodes).at(-1)?.node.text).toBe("node 649");
+  expect(flattenTree(nodes, 650).some((row) => row.truncated)).toBe(false);
+  expect(flattenTree(nodes, 400).at(-1)?.truncated).toBe(true);
+});
+
+it("generates selectors using the same full-tree / system-window mode as inspection", () => {
+  const layout = { path: "1/0", type: "android.view.View" };
+  expect(selectorCode(layout, [layout], 3)).toContain("node.Selector(mode=3).type('android.view.View').path('1/0')");
+});

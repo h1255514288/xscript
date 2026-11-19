@@ -23,6 +23,12 @@ test('standalone workbench and IDE handoff',{skip:!CHROME,timeout:60000+cdp.LAUN
       try{return (await store.list(scope,'nodes','__init__.py')).find(record=>record.content===expected)||false;}
       finally{store.close();}
     },8000,expected);
+    await t.test('tools home and legacy editor bookmark open the standalone workbench', async()=>{
+      await b.goto(base+'/tools/');
+      await b.waitFor(()=>!!document.querySelector('#cards a[href="/tools/ui/nodes.html"]'));
+      await b.goto(base+'/tools/ui/editor.html#nodes');
+      await b.waitFor(()=>location.pathname.endsWith('/nodes.html')&&!!document.querySelector('#node-tree .node-row'));
+    });
     let handoffDraft, handoffBaseline;
     await b.goto(base+'/tools/ui/nodes.html');await waitTree();
     await t.test('separate page selects nodes from tree, screenshot and keyboard',async()=>{

@@ -30,13 +30,13 @@ def entries(staged: bool) -> list[tuple[str, str, str]]:
     """(mode, object id, path) of the tracked files, or of the files added/changed in the index."""
     if staged:
         out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"], cwd=ROOT,
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, encoding="utf-8", errors="surrogateescape", check=True).stdout
         paths = [p for p in out.split("\0") if p]
         if not paths:
             return []
-        out = subprocess.run(["git", "ls-files", "-s", "-z", "--", *paths], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["git", "ls-files", "-s", "-z", "--", *paths], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=True).stdout
     else:
-        out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape", check=True).stdout
     res = []
     for rec in out.split("\0"):
         if rec:

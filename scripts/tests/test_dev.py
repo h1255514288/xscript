@@ -110,11 +110,22 @@ class DevTests(unittest.TestCase):
             for platform in ("nt", "posix"):
                 with self.subTest(platform=platform), patch.object(dev, "ROOT", root), \
                         patch.object(dev.os, "name", platform), patch.object(dev, "executable", return_value="node"), \
+                        patch.object(dev, "webide_python", return_value="vision-python"), \
                         patch.object(dev, "run") as run, contextlib.redirect_stdout(io.StringIO()):
                     dev.check(["webide"], False)
                     args = run.call_args.args[0]
                     self.assertEqual(args[-2:], [str(p.relative_to(root)) for p in sorted(tests.glob("*.test.cjs"))])
                     self.assertEqual("--test-concurrency=1" in args, platform == "nt")
+                    self.assertEqual(run.call_args.kwargs["fixture_python"], "vision-python")
+
+    def test_webide_explicit_python_overrides_both_fixture_variables(self):
+        values = {"PYTHON": "first", "XSCRIPT_TEST_PYTHON": "second", "XSCRIPT_WEBIDE_PYTHON": "vision"}
+        with patch.object(dev.os, "environ", values), patch.object(dev, "run") as run:
+            self.assertEqual(dev.webide_python(False), "vision")
+            self.assertEqual(run.call_args.args[0], ["vision", "-c", "import cv2, numpy"])
+            env = dev.child_env(fixture_python="vision")
+            self.assertEqual((env["PYTHON"], env["XSCRIPT_TEST_PYTHON"]), ("vision", "vision"))
+
 
 
 if __name__ == "__main__":

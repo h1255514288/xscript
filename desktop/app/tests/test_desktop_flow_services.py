@@ -46,7 +46,7 @@ def test_combined_preflight_snapshot_and_report_use_same_context_without_device_
             selections.append(path)
             return str(path)
 
-        async def choose_open(_title, _filt):
+        async def choose_open(_title, _name, _filt):
             return str(snapshot_path)
 
         async def rpc(method, **params):

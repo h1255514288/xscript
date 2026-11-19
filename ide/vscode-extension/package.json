@@ -2,7 +2,7 @@
   "name": "xscript-vscode",
   "displayName": "%xscript.displayName%",
   "description": "%xscript.description%",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "xscript",
   "repository": {
     "type": "git",
@@ -180,6 +180,12 @@
         "command": "xscript.openTools",
         "title": "%xscript.command.openTools%",
         "category": "XScript"
+      },
+      {
+        "command": "xscript.openNodes",
+        "title": "%xscript.command.openNodes%",
+        "category": "XScript",
+        "icon": "$(list-tree)"
       },
       {
         "command": "xscript.openScreen",

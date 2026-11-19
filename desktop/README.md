@@ -1,3 +1,37 @@
+# Electron 开发入口
+
+桌面端现在使用 **Electron + React + Python sidecar**。Electron 主进程负责窗口、原生对话框、剪贴板和 Python 生命周期；React 经隔离 preload 的类型化 Transport 使用已有 RPC。Python 不监听本地网络端口。
+
+首次安装（在仓库根目录）：
+
+```bash
+python3 -m venv desktop/app/.venv
+desktop/app/.venv/bin/python -m pip install -e 'desktop/app[electron-build]'
+npm --prefix desktop/frontend ci
+npm --prefix desktop/electron ci
+```
+
+Windows 将 Python 路径换成 `desktop/app/.venv/Scripts/python.exe`。
+
+```bash
+npm --prefix desktop/electron run dev   # 同时启动 Vite、Electron、Python，自动打开 DevTools
+npm --prefix desktop/electron run build # 构建前端
+npm --prefix desktop/electron start     # 使用构建产物启动
+npm --prefix desktop/electron run smoke # React → preload → Electron → Python 的真实启动检查
+npm --prefix desktop/electron run pack  # 构建可运行目录（包含 Python 服务和 ADB）
+npm --prefix desktop/electron run dist  # 当前平台安装包，输出 desktop/electron/dist/
+```
+
+修改 React/CSS 自动热更新；修改 Electron/preload/Python 后重启 `dev`。View → Toggle Developer Tools 打开开发者工具；主进程和 Python 的日志输出到启动终端。`XSCRIPT_PYTHON` 可指定 Python 解释器，`XSCRIPT_DATA_DIR` 可指定隔离的数据目录。已有 Vite 占用 5173 时应先停止，再运行 `dev`。
+
+调试主进程可使用 `npx --prefix desktop/electron electron --inspect=9229 desktop/electron`，然后在 VS Code 中附加 Node 调试器。
+
+macOS 继续使用 `~/Library/Application Support/XScript`，复用已有设备和设置。退出时检查未保存修改，关闭设备流并释放 ADB forward。工具页面在无 preload 的隔离窗口打开。打包版无需系统 Python。
+
+Electron 包尚未配置正式签名/公证；Windows/Linux 打包配置需在对应系统验证。Electron 更新使用 Ed25519 签名清单和 SHA-256 校验，macOS 原子替换应用并重启，Windows 使用 NSIS 静默升级。未嵌入受信任公钥的构建会禁用自动更新。下方 Qt 开发、打包、截图和历史验证说明仅适用于保留的旧外壳（需安装 `.[qt]`）；正式发布流程已改用 Electron。
+
+---
+
 # XScript 桌面端（Windows 为目标平台）
 
 设计文档：[`docs/桌面端设计.md`](../docs/桌面端设计.md)。本目录实现其 §12.1 路线图：**P0**（验证与脚手架）已完成，**P1**（壳 + 设备 + 工程）大部分已实现，**P2**（流程编辑器）部分已实现，**P4**（云控与管理）已实现（见下面「P4 云控」），**P5**（安装包、自动更新、诊断包）已实现（见下面「P5 安装包与更新」），P3 见下面的「没做」。
@@ -35,7 +69,15 @@
 | **设备墙** | 每台设备一张 `/_shot/` 缩略图（约 2 秒刷新），**不开** `/screen/stream`，所以不占两个观看槽。勾选后按键广播；在一张图上点击，把同一相对位置发给所有勾选的在线设备（没勾选时只发给被点的那台） | `components/WallPage.tsx` |
 | **流程编辑器（P2 部分）** | 蓝图式画布与文本 DSL（`*.xflow`）是同一张图，改一边另一边跟着变；节点库（搜索、分类、自定义函数/节点；树形键盘导航，搜索框回车添加第一个结果）、检查器（常规 / 输入 / 输出 / 代码 / 缓存分组可折叠，数字字段就地校验；⌘⇧I / Ctrl+Shift+I 收起，≤1100 px 时没有选中就自动收起）、变量面板（变量 / 环境 / 工程参数 / 局部 / 循环变量，可拖到画布）；撤销重做、注释框、便签、折叠、进入子图、复制粘贴；问题面板与接线检查。**本地调试**：运行 / 单步 / 断点，按 trace 回放到画布。**试跑节点**：设备类节点经 `device.eval` 发到当前设备执行，其它节点在本地模拟。**在设备上运行**：编译成带 `__xf_trace` 的 Python，写进与流程同名的工程（`flows/<name>.py`、`.xflow`、`.xflow.map.json`、`.xflow.layout.json` 和入口 `__init__.py`），然后运行并跟随日志；设备上的 traceback 按部署时的 source map 反查到节点，画布标红，「问题」页签写出节点、行号和异常；工程里已有别人写的 `__init__.py` 时拒绝覆盖。窗口 ≤1280px 时节点库默认收起，打开时自动取景 | `frontend/src/components/FlowPage.tsx`、`src/flow/*`（`dsl.ts` 解析/打印/编译，`session.ts` 调试会话，`deploy.ts` 部署） |
 
-新增 RPC：`project.list|create|files|read|write|deleteFile|move|run|stop`（`deleteFile` 带 `recursive: true` 时删除整个文件夹）、`device.logs`、`device.action`（仅 `click|swipe|input|key`）、`device.eval`（流程试跑：一段代码发到设备 `POST /eval`，64 KB 以内，超时 200–15000 ms）、`device.update|forget`、`device.uiTree`、`device.pixel`、`device.saveScreenshot`、`sync.preview|upload|pull`、`app.pickDirectory`、`app.copyText`、`app.setUnsaved`（页面报告编辑器是否有未保存修改；有则关窗前先确认）、`secret.list|set|delete|has`、`tools.open`、`debug.start|status|setBreakpoints|step|scopes|variables|evaluate|stop`、`mirror.subscribe|unsubscribe|retry`；事件 `sync.progress`、`debug.state`、`debug.output`、`mirror.frame`、`mirror.state`。`device.list` 含已保存但未连接的设备（状态「离线」）。所有路径参数按设备同样的规则校验（相对、无 `..` / `.` / 空段 / 反斜杠）。`secret.set` 的值不会出现在应答里。
+流程文件与设备交付（#280）：流程页可保存 / 另存为本机 `.xflow`（旁存 `.xflow.layout.json`），Ctrl/Cmd+S 保存，Shift+Ctrl/Cmd+S 另存为；草稿自动恢复。打开 / 导入支持 `.xflow` 与 `.xflowpkg`，导入包显示来源并确认，替换未保存修改前确认。导出流程包包含编译结果、节点类型、source map 和布局；原生文件交互上限 3 MiB。可选择目标设备，勾选多台逐台推送或推送并运行，失败逐台显示，拒绝覆盖其他工程；可从设备读回流程继续编辑。设备节点调试复用调试器，支持节点断点、暂停节点高亮、变量、继续 / 单步 / 停止。多选节点可对齐或等距分布，并可撤销。设备版本不同时提示检查兼容性；资源文件和外部自定义节点定义不随流程包交付。
+
+后台管理（#219）：云控的「后台管理」提供趋势、设备详情 / 分组 / 日志导出、小程序 / 版本、公告、应用更新、设备密钥、新建打包 / 图标 / 签名、打包机、审计、账号令牌和 AI 写脚本。卡密、用户、代理、系统设置、维护按计划只读；相关写操作及密码 / 两步验证 / 会话仍由「后台网页」打开系统浏览器。所有请求走 Python 白名单，按角色禁用操作，当前桌面令牌不能在桌面吊销。
+
+Flow delivery: save/open local flow documents, import/export portable bundles, select or batch-push devices, reopen device flows, and debug node breakpoints with variables and stepping. Native documents are limited to 3 MiB. Bundles carry generated code, source maps and layout; resources and external custom node definitions remain separate. Cloud management uses native forms and Python-only API calls with role checks. High-risk administration remains read-only with browser write links.
+
+界面截图：[流程浅色](app/tests/baselines/darwin/flow-1280-light.png)、[流程深色](app/tests/baselines/darwin/flow-1280-dark.png)、[管理浅色](app/tests/baselines/darwin/cloud-management-light.png)、[管理深色](app/tests/baselines/darwin/cloud-management-dark.png)。
+
+新增 RPC：`flow.saveDocument|openDocument`（原生对话框选择路径，页面只持有文档句柄）、`cloud.manage|upload|exportLogs`（固定资源 / 操作白名单）；已有 `project.list|create|files|read|write|deleteFile|move|run|stop`、`device.logs|action|eval|update|forget|uiTree|pixel|saveScreenshot`、`sync.preview|upload|pull`、`app.pickDirectory|copyText|setUnsaved`、`secret.list|set|delete|has`、`tools.open`、`debug.start|status|setBreakpoints|step|scopes|variables|evaluate|stop`、`mirror.subscribe|unsubscribe|retry`。所有工程路径参数按设备同样的规则校验。`secret.set` 的值不会出现在应答里。
 
 断点列表里每个断点可点 ✎ 设置**条件**（为真才停）、**命中次数**（如 `3`、`>= 3`、`% 2`）或**日志消息**（日志点：不暂停，`{表达式}` 求值后打印到调试控制台）；编辑器行号旁条件断点是带环的红点，日志点是蓝色菱形。**监视**区添加的表达式按工程保存，每次暂停时在选中的栈帧求值（DAP `evaluate` 的 `watch` 上下文）。这几项已用 `scripts/device_desktop_debug_e2e.py`（直接驱动 `DebugSession`）在 arm64 模拟器的真实 debugpy 上验证（条件 `i == 3` 停在 i=3、会话中改成命中次数 2 停在 i=5、日志点逐次输出、监视求值）；实测发现 debugpy 的日志点输出是 `category: stdout` 加空的 `source: {}`，以前被当成脚本输出的重复而丢掉，已修复。
 
@@ -112,6 +154,7 @@
 | --- | --- | --- |
 | macOS dmg | PyInstaller 打包，**只用 ad-hoc 签名**（没有 Developer ID，未公证）。`check_macos_dmg.sh` 证明 dmg 在本机真的能打开：校验签名 → 复制出 App → 直接启动和经 LaunchServices（`open`）各跑一次 `--selftest`，`--gui` 再正常开窗 8 秒。全程临时 `--data-dir`，不碰 `/Applications` 和用户数据 | `app/packaging/build_macos_app.sh`、`build_macos_dmg.sh`、`check_macos_dmg.sh` |
 | Windows 安装包 | PyInstaller onedir + Inno Setup：按用户安装到 `%LOCALAPPDATA%\Programs\XScript`，不需要管理员权限；同一个 AppId 原地升级。**没有代码签名**（SmartScreen 提示「更多信息 → 仍要运行」，见 `release-notes-windows.md`）。CI 在 windows-latest 上构建、静默安装到临时目录、跑安装目录里的 `XScript.exe --selftest --report`、再静默卸载（安装后约 573 MB） | `app/packaging/build_windows.sh`、`xscript.iss`、`check_windows_install.sh` |
+| 内置 adb | 安装包自带 Google 官方 Android SDK Platform-Tools 里的 `adb`（固定版本 37.0.1，构建时只从 `dl.google.com/android/repository` 下载并核对 sha256，只保留 `adb`、Windows 上它要的 `AdbWinApi.dll` / `AdbWinUsbApi.dll`、`NOTICE.txt`、`source.properties`），用户不用另装 platform-tools。位置：macOS `XScript.app/Contents/Frameworks/platform-tools/`，Windows `安装目录\_internal\platform-tools\`。查找顺序里排在设置 / `XSCRIPT_ADB` 之后、Android SDK 之前；`--selftest` 报告里的 `adb` 字段写着实际用的那个，`check_macos_dmg.sh` / `check_windows_install.sh` 会检查它。Windows 卸载和升级前先 `adb kill-server`，否则后台的 adb 服务占着文件删不掉。升级 platform-tools：改 `fetch_platform_tools.py` 里的版本和 sha256 | `app/packaging/fetch_platform_tools.py` |
 | 自动更新 | 更新清单 `desktop-update.json`（版本、每个平台文件的大小和 sha256）用 **Ed25519** 签名（`.sig`）。客户端先验签名再解析，下载后核对大小和 sha256，**用户确认后**才安装：macOS 把新 App 复制到旁边并校验签名 / bundle id / 版本，退出后由小助手脚本换掉旧 App 并重新打开（失败会还原）；Windows 退出后静默运行新安装包再打开。只有比当前新的版本才会提示；只接受 https（或本机 http 测试源） | `app/xscript_desktop/services/updater.py`、`packaging/make_update_feed.py` |
 | 设置 → 关于与更新 | 侧栏「设置与更新」：当前版本、检查更新、下载进度、「安装并重启」（确认框）、启动时自动检查（每天最多一次，有新版本时按钮上有小圆点） | `frontend/src/components/UpdatePanel.tsx` |
 | 诊断包 | 「导出诊断包…」写一个 zip：`info.json`（版本、系统、设备数量和状态、更新状态）+ 桌面端日志（`<数据目录>/logs/desktop.log`，轮转 3 × 1 MB）。令牌、密码、配对码、私钥替换成 `***`，家目录写成 `~`；不读系统凭据库，不上传 | `app/xscript_desktop/services/diagnostics.py` |
@@ -139,6 +182,7 @@ desktop/app/.venv/bin/python scripts/desktop_update_e2e.py
 | 分区 | 做什么 | 角色 |
 | --- | --- | --- |
 | 连接 | 填后台地址和 **API 令牌**（后台「账号 → API 令牌」新建，`xsk_` 开头）。令牌只存系统凭据库（`backend/<地址>`），不进日志、数据库或 RPC 应答；换后台时删掉旧令牌。只接受 https，或本机 `http://localhost` / `127.0.0.1`。令牌失效、连不上分别提示；代理账号不能用 | 全部 |
+| 概览 | 后台整体情况（和网页「概览」同一份 `GET /api/overview`）：在线 / 运行中 / 设备总数、24 小时活跃，定时任务、打包、小程序数量，24 小时告警和异常退出，最近备份；可跳到对应分区（#219，计划见 `docs/plans/desktop-admin-console.md`） | 全部 |
 | 设备 | 后台设备表：搜索 ID / 型号 / 备注，按分组、应用、在线状态筛选，分页；多选跨页、跨筛选保留。上方「批量命令」对勾选设备运行工程 / 停止，结果逐台列出（离线的标出来） | 查看：全部；命令：操作员+ |
 | 画面 | 在线设备实时缩略图（和设备墙同样的卡片，可暂停）。图片走 `xsapp://app/_cloudshot/<id>.jpg`，由 Python 经后台转发设备的 `/screen` | 操作员+（后台只允许他们转发屏幕） |
 | 日志 | 按设备检索后台保存的运行日志（文字、日志流筛选，往前翻页；设备离线也能查） | 全部 |
@@ -185,7 +229,7 @@ desktop/
 
 ## 运行（macOS / Linux 开发）
 
-需要：Python ≥ 3.10、Node ≥ 22、`adb`（Android platform-tools；找法见下）。
+需要：Python ≥ 3.10、Node ≥ 22、`adb`（Android platform-tools；找法见下。源码运行时要自己装，安装包里自带）。
 
 ```bash
 # 1) 前端
@@ -260,3 +304,20 @@ e2e 用例要先 `npm run build`（否则自动跳过）。视觉回归的基线
 - **局域网**：手机关闭了配对（或 App 版本较旧）时，非回环地址会显示警告；优先用 ADB。
 - 页面 → Python 的所有请求都走桥；截图这种二进制走 `xsapp://app/_shot/<设备id>.jpg`，不走 JSON。
 - 本阶段**不会**对设备做 `adb install` / `uninstall` / `pm clear`（`AdbService` 里没有这些封装）。
+
+
+## Electron 自动更新发布配置
+
+Electron 复用 `desktop-update.json` 和 `.sig`，与现有 GitHub Releases 地址兼容。安装前检查未保存编辑、重新校验文件哈希；macOS 还检查应用签名、Bundle ID 和版本。更新助手等待 Electron 主进程退出后再替换应用，保留数据目录。开发源码模式允许检查和下载，但不自动覆盖源码目录。
+
+首次配置：使用 `desktop/app/packaging/make_update_feed.py --new-key keys/desktop-update.key` 生成发布密钥（先创建忽略的 `keys/` 目录）。将文件内容保存到 GitHub Secret `DESKTOP_UPDATE_KEY`，将命令打印的公钥保存到仓库 Variable `DESKTOP_UPDATE_PUBLIC_KEYS`。公钥轮换时可用逗号分隔多个公钥。私钥不得提交到仓库。发布构建把公钥嵌入应用，发布步骤校验签名与内置公钥匹配；用户从这种构建开始才具备受信任的自动更新能力。
+
+本地打包时通过 `XSCRIPT_UPDATE_PUBKEY` 指定公钥。`XSCRIPT_UPDATE_FEED` 可指定 HTTPS 更新源或本机 HTTP 测试源。设置 → 关于与更新中检查、下载、确认安装；启动时按已有偏好每天检查一次。`--update-now` 用于自动化升级验证，`--data-dir PATH` 可隔离数据。
+
+macOS 真实升级演练（临时密钥、临时安装目录，不修改 `/Applications`）：
+
+```bash
+desktop/app/.venv/bin/python scripts/electron_update_e2e.py
+```
+
+演练构建两个版本、启动本地签名更新源、下载并替换旧应用，检查新版重新启动、签名完整性和完整前端/Python 握手。Windows NSIS 参数已有测试，安装重启仍需 Windows 真机验证。macOS 正式签名、公证与 Gatekeeper 分发验证仍需发布证书。

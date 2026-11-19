@@ -105,10 +105,13 @@ class AppContext:
         self.debug_sessions: dict[str, DebugSession] = {}
         self.debug_options: dict[str, Any] = {}  # tests shorten the poll intervals
         self.pick_directory: Callable[[str], Awaitable[str | None]] | None = None
+        self.embed_console: Callable[[str], Awaitable[None]] | None = None
+        self.embed_tools: Callable[[str, int, str, str], Awaitable[None]] | None = None
         self.open_tools: Callable[[str, int, str, str], Awaitable[None]] | None = None
         # FileSaver also accepts no arguments for the existing screenshot export.
         self.save_file: Callable[..., Awaitable[str | None]] | None = None
-        self.open_file: Callable[[str, str], Awaitable[str | None]] | None = None
+        self.open_file: Callable[..., Awaitable[str | None]] | None = None
+        self.flow_document_paths: dict[str, str] = {}
         self.copy_text: Callable[[str], Awaitable[None]] | None = None
         self.adb = adb or AdbService()
         db_path = data_dir / "desktop.db" if data_dir else None
@@ -130,6 +133,7 @@ class AppContext:
             set=lambda k, v: self.store.aexec(self.store._set_setting, k, v),
             delete=lambda k: self.store.aexec(self.store._delete_setting, k)))
         # Desktop auto-update (P5.4). Downloads go to <data dir>/updates (a temp folder without a data dir).
+        self._local_admin = None
         self._data_dir = data_dir
         self.updates = UpdateService(__version__, self._update_dir)
         # set by the Qt shell: quit the app from any thread (the update helper finishes once this process is gone)
@@ -195,11 +199,11 @@ class AppContext:
 
     # ---- binary data for xsapp://shot/... (called from the scheme handler through the asyncio loop) -------------------------------
 
-    async def screen(self, device_id: str, max_side: int | None = 480, quality: int = 60) -> tuple[bytes, str]:
+    async def screen(self, device_id: str, max_side: int | None = 480, quality: int = 60, fmt: str = "jpg") -> tuple[bytes, str]:
         rec = self.devices.get(device_id)
         assert rec.client is not None
         try:
-            return await rec.client.screen("jpg", quality, max_side)
+            return await rec.client.screen(fmt, quality, max_side)
         except DeviceError as e:
             raise e
 
@@ -434,6 +438,8 @@ class AppContext:
                 except Exception:  # pragma: no cover - best effort at exit
                     pass
             self.debug_sessions.clear()
+            if self._local_admin is not None:
+                await self._local_admin.close()
             await self.devices.shutdown()
             self.store.close()
 
@@ -796,6 +802,11 @@ class AppContext:
         async def project_delete_file(params: dict[str, Any]) -> dict[str, Any]:
             return await self._client(params).delete_file(param(params, "project", str), _rel_path(params),
                                                           param(params, "recursive", bool, default=False))
+
+        @d.method("project.createDir")
+        @_map_errors
+        async def project_create_dir(params: dict[str, Any]) -> dict[str, Any]:
+            return await self._client(params).create_directory(param(params, "project", str), _rel_path(params))
 
         @d.method("project.move")
         @_map_errors
@@ -1189,12 +1200,196 @@ class AppContext:
             """Only after the user confirmed in the UI: the app quits and restarts as the new version."""
             return await self.install_update()
 
+        @d.method("flow.saveDocument")
+        async def flow_save_document(params: dict[str, Any]) -> dict[str, Any]:
+            from .services.flow_files import write_document
+            import re
+            import uuid
+            name = param(params, "name", str)
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.(xflow|xflowpkg)", name):
+                raise RpcError("rpc.bad_params", "Invalid flow document name")
+            content = param(params, "content", str)
+            handle = param(params, "handle", str, default="")
+            path = self.flow_document_paths.get(handle)
+            if not path:
+                if self.save_file is None:
+                    raise RpcError("app.no_dialog", "Save dialog unavailable")
+                path = await self.save_file("保存流程 / Save flow", name, "Flow (*.xflow *.xflowpkg)")
+            if not path:
+                return {"cancelled": True}
+            try:
+                layout = params.get("layout")
+                layout_text = None
+                if layout is not None and name.endswith(".xflow"):
+                    if not isinstance(layout, dict) or layout.get("xflowLayout") != 1 or not isinstance(layout.get("nodes"), dict):
+                        raise ValueError("Invalid flow layout")
+                    layout_text = json.dumps(layout)
+                    if len(layout_text.encode("utf-8")) > 3 * 1024 * 1024:
+                        raise ValueError("Flow layout exceeds 3 MiB")
+                await asyncio.to_thread(write_document, path, content)
+                if layout_text is not None:
+                    await asyncio.to_thread(write_document, path + ".layout.json", layout_text)
+            except (ValueError, OSError) as error:
+                raise RpcError("flow.file", str(error)) from None
+            handle = handle or uuid.uuid4().hex
+            self.flow_document_paths[handle] = path
+            return {"handle": handle, "name": Path(path).name}
+
+        @d.method("flow.openDocument")
+        async def flow_open_document(params: dict[str, Any]) -> dict[str, Any]:
+            from .services.flow_files import read_document
+            import uuid
+            if self.open_file is None:
+                raise RpcError("app.no_dialog", "Open dialog unavailable")
+            path = await self.open_file("打开流程 / Open flow", "", "Flow (*.xflow *.xflowpkg)")
+            if not path:
+                return {"cancelled": True}
+            try:
+                content = await asyncio.to_thread(read_document, path)
+                layout = None
+                if path.endswith(".xflow") and Path(path + ".layout.json").exists():
+                    layout = json.loads(await asyncio.to_thread(read_document, path + ".layout.json"))
+                    if not isinstance(layout, dict) or layout.get("xflowLayout") != 1 or not isinstance(layout.get("nodes"), dict):
+                        raise ValueError("Invalid flow layout")
+            except (ValueError, OSError) as error:
+                raise RpcError("flow.file", str(error)) from None
+            handle = uuid.uuid4().hex
+            self.flow_document_paths[handle] = path
+            return {"handle": handle, "name": Path(path).name, "content": content, "layout": layout}
+
+        async def local_admin():
+            if self._local_admin is None:
+                from .services.local_admin import LocalAdmin
+                self._local_admin = LocalAdmin((self._data_dir or self._update_dir()) / "administration")
+            return self._local_admin
+
+        @d.method("admin.catalog")
+        @_map_errors
+        async def admin_catalog(params: dict[str, Any]) -> Any:
+            return await (await local_admin()).catalog()
+
+        @d.method("admin.execute")
+        @_map_errors
+        async def admin_execute(params: dict[str, Any]) -> Any:
+            service = await local_admin()
+            await service.start()
+            operation = param(params, "operation", str)
+            spec = service.operations.get(operation)
+            if spec is None:
+                raise RpcError("rpc.bad_params", "Unknown local administration operation")
+            body = params.get("body") or {}
+            parameters = params.get("parameters") or {}
+            if not isinstance(body, dict) or not isinstance(parameters, dict):
+                raise RpcError("rpc.bad_params", "Invalid operation fields")
+            files = {}
+            for name, field in spec["body"].get("properties", {}).items():
+                if field.get("format") == "binary":
+                    if self.open_file is None:
+                        raise RpcError("app.no_dialog", "Open dialog unavailable")
+                    path = await self.open_file("选择文件 / Choose file", "", "")
+                    if not path:
+                        if name in spec["body"].get("required", []):
+                            return {"cancelled": True}
+                        continue
+                    def read_file(path=path):
+                        with Path(path).open("rb") as stream:
+                            data = stream.read(64 * 1024 * 1024 + 1)
+                        if len(data) > 64 * 1024 * 1024:
+                            raise ValueError("File exceeds 64 MiB")
+                        return data
+                    files[name] = (Path(path).name, await asyncio.to_thread(read_file), "application/octet-stream")
+            response = await service.execute(operation, parameters, body, files)
+            if not response.content:
+                return {"ok": True}
+            mime = response.headers.get("content-type", "")
+            if "application/json" in mime:
+                return response.json()
+            if self.save_file is None:
+                raise RpcError("app.no_dialog", "Save dialog unavailable")
+            from email.message import Message
+            disposition = Message()
+            disposition["content-disposition"] = response.headers.get("content-disposition", "")
+            filename = Path(disposition.get_filename() or "export").name
+            path = await self.save_file("保存文件 / Save file", filename, "")
+            if not path:
+                return {"cancelled": True}
+            await asyncio.to_thread(Path(path).write_bytes, response.content)
+            return {"saved": True, "path": path}
+
+        @d.method("cloud.manage")
+        @_map_errors
+        async def cloud_manage(params: dict[str, Any]) -> Any:
+            from .services import cloud_management
+            return await cloud_management.request(await self.cloud.client(), param(params, "resource", str),
+                param(params, "action", str, default="list"), item=params.get("item", ""),
+                child=params.get("child", ""), body=params.get("body"), query=params.get("query"))
+
+        @d.method("cloud.upload")
+        @_map_errors
+        async def cloud_upload(params: dict[str, Any]) -> Any:
+            client = await self.cloud.client()
+            kind = param(params, "kind", str)
+            if kind not in {"version", "pack"}:
+                raise RpcError("rpc.bad_params", "Invalid upload kind")
+            if not backend_client.account(await client.me())["canOperate"]:
+                raise BackendError("backend.forbidden", "Insufficient role", status=403)
+            if self.open_file is None:
+                raise RpcError("app.no_dialog", "Open dialog unavailable")
+            path = await self.open_file("选择工程 ZIP / Choose project ZIP", "", "ZIP (*.zip)")
+            if not path:
+                return {"cancelled": True}
+            def read_zip():
+                with Path(path).open("rb") as stream:
+                    data = stream.read(32 * 1024 * 1024 + 1)
+                if len(data) > 32 * 1024 * 1024:
+                    raise RpcError("rpc.bad_params", "Project exceeds 32 MiB")
+                return data
+            data = await asyncio.to_thread(read_zip)
+            if kind == "version":
+                sid = param(params, "scriptId", int)
+                if sid <= 0: raise RpcError("rpc.bad_params", "Invalid script")
+                return await client.request("POST", f"/scripts/{sid}/versions", files={"file": ("project.zip", data, "application/zip")},
+                    data={"version": param(params, "version", str, default=""), "notes": param(params, "notes", str, default="")})
+            files = {"project": ("project.zip", data, "application/zip")}
+            if params.get("chooseIcon"):
+                icon = await self.open_file("选择图标 / Choose icon", "", "Image (*.png *.jpg *.jpeg *.webp)")
+                if not icon: return {"cancelled": True}
+                def read_icon():
+                    with Path(icon).open("rb") as stream: return stream.read(5 * 1024 * 1024 + 1)
+                image = await asyncio.to_thread(read_icon)
+                if len(image) > 5 * 1024 * 1024: raise RpcError("rpc.bad_params", "Icon exceeds 5 MiB")
+                files["icon"] = (Path(icon).name, image, "application/octet-stream")
+            return await client.request("POST", "/pack/jobs", files=files,
+                data={"options": json.dumps(params.get("options", {}))})
+
+        @d.method("cloud.exportLogs")
+        @_map_errors
+        async def cloud_export_logs(params: dict[str, Any]) -> dict[str, Any]:
+            from .services.cloud_management import identifier
+            client = await self.cloud.client()
+            item = identifier(param(params, "id", str))
+            if self.save_file is None: raise RpcError("app.no_dialog", "Save dialog unavailable")
+            path = await self.save_file("导出日志 / Export logs", "device-logs.txt", "Text (*.txt)")
+            if not path: return {"cancelled": True}
+            data, _ = await client.request("GET", f"/devices/{item}/logs/export", raw=True)
+            await asyncio.to_thread(Path(path).write_bytes, data)
+            return {"saved": True}
+
+        @d.method("cloud.overview")
+        @_map_errors
+        async def cloud_overview(params: dict[str, Any]) -> dict[str, Any]:
+            return await backend_client.overview(await self.cloud.client())
+
         @d.method("cloud.console")
         @_map_errors
         async def cloud_console(params: dict[str, Any]) -> dict[str, Any]:
             origin = await self.cloud.origin()
             if not origin:
                 raise BackendError("backend.not_configured", "还没有连接后台")
+            if param(params, "embed", bool, default=False):
+                if self.embed_console is None:
+                    raise RpcError("app.unavailable", "Embedded console unavailable in this host")
+                await self.embed_console(origin)
             return {"links": backend_client.console_links(origin)}
 
         @d.method("cloud.packJobs")
@@ -1282,7 +1477,7 @@ class AppContext:
         async def node_snapshot_open(params: dict[str, Any]) -> dict[str, Any]:
             if self.open_file is None:
                 raise RpcError("app.unavailable", "No open dialog in this mode")
-            chosen = await self.open_file("打开节点快照" if self.ui_lang == "zh" else "Open node snapshot",
+            chosen = await self.open_file("打开节点快照" if self.ui_lang == "zh" else "Open node snapshot", "",
                                           "XScript nodes (*.xscript-nodes.json)")
             if not chosen:
                 return {"opened": False}
@@ -1307,12 +1502,14 @@ class AppContext:
                 url = tool_url(rec.target.host, rec.target.port, page)
             except ValueError as e:
                 raise RpcError("rpc.bad_params", str(e)) from e
-            if self.open_tools is None:
-                raise RpcError("app.unavailable", "no tool window in this mode")
+            embed = param(params, "embed", bool, default=False)
+            opener = self.embed_tools if embed else self.open_tools
+            if opener is None:
+                raise RpcError("app.unavailable", "no embedded tools in this mode" if embed else "no tool window in this mode")
             # The tool window is its own browser profile: pass the pairing code once through /pair, which sets the
             # device's SameSite cookie and redirects to the page. The plain URL is what goes back to the page.
             load = paired_url(url, rec.client.token)
-            await self.open_tools(rec.target.host, rec.target.port, load, TITLES.get(page, "XScript"))
+            await opener(rec.target.host, rec.target.port, load, TITLES.get(page, "XScript"))
             return {"url": url, "page": page, "warning": rec.warning}
 
         @d.method("device.uiTree")

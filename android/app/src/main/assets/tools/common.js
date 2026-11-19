@@ -806,7 +806,7 @@ XS.appbar = {
   init() {
     const bar = document.querySelector("header.xs-appbar");
     if (!bar) return;
-    const page = bar.dataset.page;
+    let page = bar.dataset.page === "editor" && location.hash === "#nodes" ? "nodes" : bar.dataset.page;
     const tabs = XS.TOOLS.map((t, i) =>
       '<a class="xa-tab" href="' + t.href + '"' + (t.id === page ? ' aria-current="page"' : "") +
       ' title="' + XS.esc(t.name + " · " + t.desc + "（" + XS.navKey(i + 1) + "）") + '">' +
@@ -818,6 +818,15 @@ XS.appbar = {
       '<span class="spacer"></span>' +
       '<button type="button" class="xa-dev" id="xa-dev" aria-haspopup="menu"><span class="dot"></span><span class="t">连接中…</span></button>' +
       '<button class="icon-btn" type="button" data-theme-toggle></button>';
+
+    window.addEventListener("hashchange", () => {
+      if (bar.dataset.page !== "editor") return;
+      page = location.hash === "#nodes" ? "nodes" : "editor";
+      bar.querySelectorAll(".xa-tab").forEach((tab, i) => {
+        if (XS.TOOLS[i].id === page) tab.setAttribute("aria-current", "page");
+        else tab.removeAttribute("aria-current");
+      });
+    });
 
     // Leave through XS.go so pages can save first; modified clicks keep their browser meaning.
     bar.addEventListener("click", (e) => {

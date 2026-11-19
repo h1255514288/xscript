@@ -1,0 +1,5 @@
+# Minimal Python dependencies for Web IDE/real runtime tests (Python 3.10).
+numpy==1.23.3
+opencv-python-headless==4.5.4.60
+pillow==11.0.0
+pyflakes==3.4.0

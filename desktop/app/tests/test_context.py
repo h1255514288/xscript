@@ -78,6 +78,7 @@ async def test_adb_missing_reports_structured_error(monkeypatch):
     monkeypatch.delenv("ANDROID_HOME", raising=False)
     monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
     monkeypatch.setenv("HOME", "/nonexistent-home")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     ctx = AppContext()
     r = await rpc(ctx, "device.adb.list")
     assert r["error"]["code"] == "adb.not_found"

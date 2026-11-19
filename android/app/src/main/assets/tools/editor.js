@@ -851,6 +851,10 @@
       box.dispatchEvent(new Event("input"));
       return true;
   }
+  // Keep the old VSIX/tools-home deep link valid. A project tab keeps its own draft.
+  if (location.hash === "#nodes" && !new URLSearchParams(location.search).has("project")) {
+    location.replace("/tools/ui/nodes.html");
+  }
   window.addEventListener("message", e => {
     const d = e.data;
     if (e.origin !== location.origin || e.source !== nodeWindow || !d || d.type !== "xscript:insert-node" || d.token !== nodeToken) return;

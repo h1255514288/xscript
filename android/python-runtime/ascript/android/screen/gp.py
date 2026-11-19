@@ -19,12 +19,14 @@ a module importable once the plugin is loaded. There is no plugin server.
 """
 
 import ast
+import atexit
+import hashlib
 import importlib
 import json
-
 import re
 import sys
 import tempfile
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 import zipfile
@@ -275,14 +277,18 @@ def _module_name(path):
     return stem if stem.startswith("as_gp_") else "as_gp_" + stem
 
 
+# Cache only within the Python process and never require shared-storage permission.
+# Access is serialized through _run_python, including discovery of the package.
+_gp_cache = None
+_gp_lock = threading.RLock()
+
+
 def _cache_root():
-    try:
-        from ascript.android.system import R
-        root = Path(R.sd("/airscript/gp"))
-        root.mkdir(parents=True, exist_ok=True)
-        return root
-    except Exception:
-        return Path(tempfile.gettempdir()) / "xscript_gp"
+    global _gp_cache
+    if _gp_cache is None:
+        _gp_cache = tempfile.TemporaryDirectory(prefix="xscript-gp-")
+        atexit.register(_gp_cache.cleanup)
+    return Path(_gp_cache.name)
 
 
 def _extract(archive, target):
@@ -316,6 +322,12 @@ def _package_init(base, name):
     raise ValueError("GP package has no data.gp and no single Python package")
 
 
+def _forget_package(name):
+    for key in list(sys.modules):
+        if key == name or key.startswith(name + "."):
+            sys.modules.pop(key, None)
+
+
 def _import_package(pkg_dir, name):
     import importlib.util
     cached = sys.modules.get(name)
@@ -328,32 +340,41 @@ def _import_package(pkg_dir, name):
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        sys.modules.pop(name, None)
+        _forget_package(name)
         raise
     if name not in _loaded_gp_modules:
         _loaded_gp_modules.append(name)
     while len(_loaded_gp_modules) > _MAX_GP_CACHE:
-        old = _loaded_gp_modules.pop(0)
-        for key in [k for k in sys.modules if k == old or k.startswith(old + ".")]:
-            sys.modules.pop(key, None)
+        _forget_package(_loaded_gp_modules.pop(0))
     return module
 
 
 def _run_python(path, cv_img, is_zip):
     name = _module_name(path)
-    if is_zip:
-        target = _cache_root() / name
-        if target.exists():
-            import shutil
-            shutil.rmtree(target)
-        target.mkdir(parents=True)
-        with zipfile.ZipFile(path) as archive:
-            _extract(archive, target)
-        base = target
-    else:
-        base = Path(path)
-    pkg_dir = _package_init(base, name).resolve()
-    module = _import_package(pkg_dir, name)
+    with _gp_lock:
+        if is_zip:
+            # Hash and extract from the same open file. A replacement of an archive
+            # with the same name cannot accidentally reuse its old Python namespace.
+            with path.open("rb") as source:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                key = digest.hexdigest()
+                root = _cache_root()
+                base = root / key
+                if not base.exists():
+                    with tempfile.TemporaryDirectory(dir=root) as staging:
+                        source.seek(0)
+                        with zipfile.ZipFile(source) as archive:
+                            _extract(archive, Path(staging))
+                        _package_init(Path(staging), name)
+                        Path(staging).rename(base)
+            namespace = name + "_" + key
+        else:
+            base = path.resolve()
+            namespace = name + "_" + hashlib.sha256(str(base).encode("utf-8", "surrogatepass")).hexdigest()
+        pkg_dir = _package_init(base, name).resolve()
+        module = _import_package(pkg_dir, namespace)
     entry = getattr(module, "gp", None)
     if not callable(entry):
         raise ValueError("Legacy GP package %s has no gp(cv_img) function" % name)

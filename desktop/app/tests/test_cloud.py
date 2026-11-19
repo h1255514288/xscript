@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from typing import Any
 
 import httpx
 import pytest
@@ -341,13 +343,39 @@ async def test_cloud_thumbnail_needs_operator(ctx):
     assert e.value.code == "backend.forbidden"
 
 
+async def test_overview_is_cut_down_to_the_numbers(ctx, fb):
+    r, _ = await rpc(ctx, "cloud.overview")
+    assert r["error"]["code"] == "backend.not_configured"
+    await connected(ctx, "xsk_view")  # viewer is enough, as on the web console
+    r, raw = await rpc(ctx, "cloud.overview")
+    assert r["result"] == {
+        "devices": {"online": 2, "running": 1, "total": 3, "active24h": 2}, "tasks": {"total": 1, "enabled": 1},
+        "pack": {"queued": 1, "running": 0}, "scripts": {"total": 3, "published": 2}, "alerts24h": 4, "crashes24h": 1,
+        "lastBackup": {"time": 1760990000, "ok": True}}
+    # events, crash details, card stats and backup file names stay on the backend; the token never comes back
+    assert "10.0.0.5" not in raw and "CaptureError" not in raw and "b.db" not in raw and "xsk_" not in raw
+
+
+async def test_overview_tolerates_missing_or_odd_fields(ctx, fb):
+    await connected(ctx, "xsk_admin")
+    answer: list[Any] = [{"devices": {"online": "5", "total": -1, "running": True}, "tasks": None, "last_backup": None, "crashes": "x"}]
+    fb.routes.insert(0, ("GET", re.compile("^/api/overview$"), "viewer", lambda req, user, m: answer[0]))
+    r, _ = await rpc(ctx, "cloud.overview")
+    assert r["result"]["devices"] == {"online": 0, "running": 0, "total": 0, "active24h": 0}
+    assert r["result"]["tasks"] == {"total": 0, "enabled": 0} and r["result"]["lastBackup"] is None
+    assert r["result"]["crashes24h"] == 0 and r["result"]["alerts24h"] == 0
+    answer[0] = ["not", "an", "overview"]
+    r, _ = await rpc(ctx, "cloud.overview")
+    assert r["error"]["code"] == "backend.bad_response"
+
+
 async def test_console_links_carry_no_token(ctx):
     r, _ = await rpc(ctx, "cloud.console")
     assert r["error"]["code"] == "backend.not_configured"
     await connected(ctx, "xsk_admin")
     r, raw = await rpc(ctx, "cloud.console")
-    assert r["result"]["links"][0] == {"page": "devices", "url": ORIGIN + "/devices"}
-    assert {x["page"] for x in r["result"]["links"]} >= {"pack", "tasks", "audit"} and "xsk_" not in raw
+    assert r["result"]["links"][0] == {"page": "overview", "url": ORIGIN + "/"}
+    assert {x["page"] for x in r["result"]["links"]} == {"overview", "devices", "wall", "tasks", "device-keys", "cards", "resellers", "app-ops", "scripts", "ai", "pack", "users", "audit", "settings", "account"} and "xsk_" not in raw
 
 
 async def test_pack_jobs_log_and_cancel(ctx, fb):
@@ -386,3 +414,17 @@ async def test_pack_save_writes_the_apk_where_the_user_chose(ctx, tmp_path):
 
     ctx.save_file = cancel
     assert (await rpc(ctx, "cloud.packSave", id=7))[0]["result"] == {"saved": False}
+
+
+async def test_console_embedding_authorizes_only_configured_origin(ctx):
+    await connected(ctx, "xsk_admin")
+    origins = []
+
+    async def prepare(origin):
+        origins.append(origin)
+
+    ctx.embed_console = prepare
+    result, raw = await rpc(ctx, "cloud.console", embed=True, origin="https://evil.example")
+    assert result["ok"]
+    assert origins == [ORIGIN]
+    assert "xsk_" not in raw and "evil.example" not in raw

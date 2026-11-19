@@ -237,8 +237,9 @@ def png_dimensions(data: bytes) -> tuple[int, int]:
     for x, y, dx, dy in passes:
         w, h = max(0, (width - x + dx - 1) // dx), max(0, (height - y + dy - 1) // dy)
         if w and h:
-            rows.extend([1 + (w * channels * bits + 7) // 8] * h)
+            rows.append((1 + (w * channels * bits + 7) // 8, h))
     row, consumed = 0, 0
+    remaining = rows[0][1]
     decoder = zlib.decompressobj()
     pending = bytes(compressed)
     try:
@@ -251,28 +252,21 @@ def png_dimensions(data: bytes) -> tuple[int, int]:
                     _invalid("PNG contains excess image data")
                 if consumed == 0 and block[index] > 4:
                     _invalid("Invalid PNG scanline filter")
-                take = min(rows[row] - consumed, len(block) - index)
+                row_size = rows[row][0]
+                take = min(row_size - consumed, len(block) - index)
                 consumed += take
                 index += take
-                if consumed == rows[row]:
-                    row += 1
+                if consumed == row_size:
+                    remaining -= 1
                     consumed = 0
+                    if not remaining:
+                        row += 1
+                        if row < len(rows):
+                            remaining = rows[row][1]
         if not decoder.eof or decoder.unused_data or row != len(rows) or consumed:
             _invalid("Truncated or trailing PNG image data")
     except zlib.error as e:
         raise NodeSnapshotError("Corrupt PNG image data") from e
-    # Qt is already a desktop dependency. Its decoder catches unsupported/corrupt pixel formats;
-    # the strict checks above are still needed because libpng tolerates some bad CRCs/trailing bytes.
-    from PySide6.QtCore import QByteArray, QBuffer, QIODevice
-    from PySide6.QtGui import QImageReader
-
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader = QImageReader(buffer, b"png")
-    image = reader.read()
-    if image.isNull() or (image.width(), image.height()) != (width, height):
-        _invalid("PNG image could not be decoded")
     return width, height
 
 

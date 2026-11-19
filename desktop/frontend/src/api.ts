@@ -1,3 +1,4 @@
+import { mediaUrl } from "./bridge/electron";
 import type { RpcClient } from "./bridge/client";
 import type { FlowReportResult, FlowTraceReport } from "./flow/report";
 import type { RuntimeSnapshot } from "./flow/preflight";
@@ -303,6 +304,7 @@ export function createApi(rpc: RpcClient) {
     /** A folder and everything in it (DELETE ?recursive=1); `deleted` is the number of files removed. */
     deleteFolder: (id: string, project: string, path: string) =>
       rpc.call<{ ok: boolean; deleted: number }>("project.deleteFile", { id, project, path, recursive: true }),
+    createDirectory: (id: string, project: string, path: string) => rpc.call<{ ok: boolean }>("project.createDir", { id, project, path }),
     moveFile: (id: string, project: string, from: string, to: string) => rpc.call<{ ok: boolean }>("project.move", { id, project, from, to }),
     run: (id: string, project: string) => rpc.call<RunResult>("project.run", { id, project }),
     stop: (id: string, project: string) => rpc.call<RunResult>("project.stop", { id, project }),
@@ -351,6 +353,8 @@ export function createApi(rpc: RpcClient) {
     secretSet: (kind: string, name: string, value: string) => rpc.call<{ ok: boolean; kind: string; name: string }>("secret.set", { kind, name, value }),
     secretDelete: (kind: string, name: string) => rpc.call<{ deleted: boolean }>("secret.delete", { kind, name }),
     secretHas: (kind: string, name: string) => rpc.call<{ present: boolean }>("secret.has", { kind, name }),
+    adminCatalog: () => rpc.call<{ operations: AdminOperation[]; local: boolean }>("admin.catalog", {}, { timeoutMs: 120_000 }),
+    adminExecute: (operation: string, parameters: Record<string, unknown>, body: Record<string, unknown>) => rpc.call<unknown>("admin.execute", { operation, parameters, body }, { timeoutMs: 600_000 }),
     cloudStatus: () => rpc.call<CloudStatus>("cloud.status", {}, { timeoutMs: 20_000 }),
     /** The token goes to the OS keyring; it is never sent back. */
     cloudConnect: (origin: string, token: string) => rpc.call<CloudStatus>("cloud.connect", { origin, token }, { timeoutMs: 20_000 }),
@@ -370,7 +374,13 @@ export function createApi(rpc: RpcClient) {
       rpc.call<CloudDeployResult>("cloud.flowDeploy", { ...d }, { timeoutMs: 180_000 }),
     cloudFlowRollback: (scriptId: number, versionId: number, group: string, run = true) =>
       rpc.call<CloudDeployResult>("cloud.flowRollback", { scriptId, versionId, group, run }, { timeoutMs: 180_000 }),
-    cloudConsole: () => rpc.call<{ links: Array<{ page: string; url: string }> }>("cloud.console"),
+    flowSaveDocument: (name: string, content: string, handle = "", layout?: import("./flow/layout").FlowLayout) => rpc.call<{cancelled?: boolean; handle: string; name: string}>("flow.saveDocument", {name, content, handle, layout}, {timeoutMs: 600_000}),
+    flowOpenDocument: () => rpc.call<{cancelled?: boolean; handle: string; name: string; content: string; layout?: import("./flow/layout").FlowLayout}>("flow.openDocument", {}, {timeoutMs: 600_000}),
+    cloudOverview: () => rpc.call<CloudOverview>("cloud.overview", {}, { timeoutMs: 20_000 }),
+    cloudManage: (resource: string, action = "list", options: {item?: string | number; child?: string | number; body?: Record<string, unknown>; query?: Record<string, unknown>} = {}) => rpc.call<unknown>("cloud.manage", {resource, action, ...options}, {timeoutMs: 120_000}),
+    cloudUpload: (kind: "version" | "pack", options: Record<string, unknown>) => rpc.call<{cancelled?: boolean}>("cloud.upload", {kind, ...options}, {timeoutMs: 600_000}),
+    cloudExportLogs: (id: string) => rpc.call<{cancelled?: boolean; saved?: boolean}>("cloud.exportLogs", {id}, {timeoutMs: 600_000}),
+    cloudConsole: (embed = false) => rpc.call<{ links: Array<{ page: string; url: string }> }>("cloud.console", { embed }),
     cloudPackJobs: (page = 1) => rpc.call<{ available: boolean; reason: string; items: CloudPackJob[]; total: number }>("cloud.packJobs", { page }, { timeoutMs: 20_000 }),
     cloudPackLog: (id: number, offset = 0) => rpc.call<{ text: string; next: number }>("cloud.packLog", { id, offset }, { timeoutMs: 20_000 }),
     cloudPackCancel: (id: number) => rpc.call<{ ok: boolean }>("cloud.packCancel", { id }, { timeoutMs: 20_000 }),
@@ -383,6 +393,7 @@ export function createApi(rpc: RpcClient) {
     updateDownload: () => rpc.call<UpdateStatus>("update.download", {}, { timeoutMs: 1_800_000 }),
     updateInstall: () => rpc.call<UpdateStatus & { helperLog: string }>("update.install", {}, { timeoutMs: 180_000 }),
     copyText: (text: string) => rpc.call<{ ok: boolean }>("app.copyText", { text }),
+    toolsEmbed: (id: string, page: string) => rpc.call<{ url: string; page: string; warning: string }>("tools.open", { id, page, embed: true }),
     toolsOpen: (id: string, page: string) => rpc.call<{ url: string; page: string; warning: string }>("tools.open", { id, page }),
     captureNodeSnapshot: (id: string, mode: 0 | 1 = 1, includeScreenshot = true) =>
       rpc.call<import("./node-snapshot").NodeSnapshot>("nodeSnapshot.capture", { id, mode, includeScreenshot }, { timeoutMs: 60_000 }),
@@ -446,6 +457,16 @@ export interface CloudCrash { project: string; exit: string; time: number | null
 export interface CloudDeviceFilter { q?: string; group?: string; app?: string; online?: boolean; crashed?: boolean; page?: number; pageSize?: number }
 export interface CloudDevicePage { items: CloudDevice[]; total: number; page: number; pageSize: number }
 export interface CloudGroup { name: string; total: number; online: number }
+/** GET /api/overview cut down to counts (#219 M.1). */
+export interface CloudOverview {
+  devices: { online: number; running: number; total: number; active24h: number };
+  tasks: { total: number; enabled: number };
+  pack: { queued: number; running: number };
+  scripts: { total: number; published: number };
+  alerts24h: number;
+  crashes24h: number;
+  lastBackup: { time: number; ok: boolean } | null;
+}
 export interface CloudBatchRow { id: string; ok: boolean; offline: boolean; msg: string }
 export interface CloudBatchResult { rows: CloudBatchRow[]; ok: number; total: number }
 export type CloudLogStream = "" | "stdout" | "stderr" | "system";
@@ -486,5 +507,16 @@ export interface CloudPackJob {
 
 /** xsapp:// URL of a cloud device's screenshot (fetched by Python over the backend relay). */
 export function cloudThumbUrl(deviceId: string, tick: number): string {
-  return `/_cloudshot/${encodeURIComponent(deviceId)}.jpg?max=320&t=${tick}`;
+  return mediaUrl(`/_cloudshot/${encodeURIComponent(deviceId)}.jpg?max=320&t=${tick}`);
+}
+
+export interface AdminSchema {
+  type?: string; title?: string; description?: string; format?: string; default?: unknown;
+  enum?: (string | number)[]; properties?: Record<string, AdminSchema>; required?: string[];
+  minimum?: number; maximum?: number; minLength?: number; maxLength?: number;
+}
+export interface AdminOperation {
+  id: string; method: string; path: string; group: string; title: string; media: string;
+  parameters: { name: string; in: string; required?: boolean; schema: AdminSchema }[];
+  body: AdminSchema;
 }

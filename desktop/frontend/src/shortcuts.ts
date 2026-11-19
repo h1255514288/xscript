@@ -1,10 +1,10 @@
 // Global shortcuts (design §14.13). On macOS the table's Ctrl is ⌘; elsewhere it is Ctrl.
 // Single-key "?" can be turned off (WCAG 2.1.4). Chords still work while typing; "?" does not.
 
-export type ShellPage = "devices" | "mirror" | "projects" | "wall" | "flows" | "cloud" | "snapshots";
+export type ShellPage = "devices" | "mirror" | "projects" | "wall" | "flows" | "cloud" | "tools" | "snapshots";
 
-/** Nav order for Ctrl/⌘+1…9. Keep existing shortcuts; snapshots is the seventh item. */
-export const NAV_PAGES: readonly ShellPage[] = ["devices", "mirror", "projects", "wall", "flows", "cloud", "snapshots"];
+/** Nav order for Ctrl/⌘+1…9. Index 4 is Flows, 5 is Cloud. 6 is Snapshots, 7 is Tools. */
+export const NAV_PAGES: readonly ShellPage[] = ["devices", "mirror", "projects", "wall", "flows", "cloud", "snapshots", "tools"];
 
 export type OverlayName = "palette" | "settings" | "help";
 

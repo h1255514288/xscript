@@ -46,6 +46,7 @@ describe("node snapshot page", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "采集节点快照" }) as HTMLButtonElement).disabled).toBe(false));
     click("采集节点快照");
     await screen.findByRole("img", { name: "尚未保存" });
+    expect(transport.sent.filter((request) => request.method === "app.setUnsaved").at(-1)?.params?.unsaved).toBe(true);
     fireEvent.click(nav.getByRole("button", { name: "流程" }));
     expect((screen.getByRole("textbox", { name: "流程文本" }) as HTMLTextAreaElement).value).toBe(draft);
     click("检查运行条件");
@@ -80,7 +81,7 @@ describe("node snapshot page", () => {
     expect(screen.getAllByRole("treeitem")).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("treeitem")[1]);
     expect((screen.getByRole("textbox", { name: "所选节点代码" }) as HTMLTextAreaElement).value).toContain("0/7");
-    expect((screen.getByRole("textbox", { name: "所选节点代码" }) as HTMLTextAreaElement).value).toContain("node.Selector(1)");
+    expect((screen.getByRole("textbox", { name: "所选节点代码" }) as HTMLTextAreaElement).value).toContain("node.Selector(mode=1)");
     click("复制 XPath");
     await screen.findByText("已复制到剪贴板");
     expect(transport.sent.filter((r) => /^(device\.(uiTree|pixel|eval|action|refresh)|mirror\.|project\.|nodeSnapshot.capture)/.test(r.method))).toHaveLength(0);

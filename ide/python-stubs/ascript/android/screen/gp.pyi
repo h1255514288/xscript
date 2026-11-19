@@ -19,11 +19,14 @@ Cloud entries (``type`` containing 云端, ``nv`` = plugin spec) first run
 a module importable once the plugin is loaded. There is no plugin server.
 """
 import ast
+import atexit
+import hashlib
 import importlib
 import json
 import re
 import sys
 import tempfile
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 import zipfile

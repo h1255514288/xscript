@@ -3,12 +3,14 @@ import { useServices } from "./app-context";
 import { DevicePage } from "./components/DevicePage";
 import { FlowPage } from "./components/FlowPage";
 import { useGlobalShortcuts } from "./components/GlobalShortcuts";
+import { ToolsPage } from "./components/ToolsPage";
 import { MirrorPage } from "./components/MirrorPage";
 import { NodeSnapshotPage } from "./components/NodeSnapshotPage";
 import { ProjectsPage } from "./components/ProjectsPage";
 import { Alert } from "./components/ui/alert";
 import { Select } from "./components/ui/select";
 import { Button } from "./components/ui/button";
+import { PageHeader } from "./components/ui/page-header";
 import { CloudPage } from "./components/CloudPage";
 import { WallPage } from "./components/WallPage";
 import { DeviceProvider, useCurrentDevice } from "./device-context";
@@ -74,6 +76,7 @@ function Shell() {
   const [projectsOpened, setProjectsOpened] = useState(false);
   const [snapshotsOpened, setSnapshotsOpened] = useState(false);
   const [snapshotUnsaved, setSnapshotUnsaved] = useState(false);
+  const [flowUnsaved, setFlowUnsaved] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   const shortcuts = useGlobalShortcuts(page, setPage, lang, setLang);
   const newVersion = useUpdateBadge(inShell);
@@ -83,14 +86,15 @@ function Shell() {
   }, [page]);
   // "Add to flow" on the screen page: show the canvas, which takes the queued control when it mounts.
   useEffect(() => onCanvasPick(() => setPage("flows")), []);
-  // Tell the shell (MainWindow.closeEvent asks before closing; the language picks the prompt's wording).
+  // Only the shell publishes close-guard state: a clean editor cannot clear another page's dirty buffer.
+  const shellUnsaved = unsaved || snapshotUnsaved || (page === "flows" && flowUnsaved);
   useEffect(() => {
-    void api.setUnsaved(unsaved || snapshotUnsaved, lang).catch(() => undefined);
-  }, [api, unsaved, snapshotUnsaved, lang]);
+    void api.setUnsaved(shellUnsaved, lang).catch(() => undefined);
+  }, [api, shellUnsaved, lang]);
   return (
     // the provider owns the current device and asks before a switch would drop unsaved edits (the projects page may be hidden)
     <DeviceProvider unsaved={unsaved}>
-      <div className={(shortcuts.collapsed ? "app sidebar-collapsed" : "app") + (page === "flows" ? " is-workspace" : "")}>
+      <div className={(shortcuts.collapsed ? "app sidebar-collapsed" : "app") + (page === "flows" ? " is-workspace" : "") + (page === "devices" ? " is-inventory" : "") + (page === "mirror" ? " is-mirror" : "") + (page === "projects" ? " is-projects" : "")}>
         <a className="skip-link" href="#main">
           {t.skip}
         </a>
@@ -109,6 +113,10 @@ function Shell() {
             <Button variant="nav" aria-current={page === "mirror" ? "page" : undefined} onClick={() => setPage("mirror")}>
               <IconMonitor />
               <span className="label">{t.nav.mirror}</span>
+            </Button>
+            <Button variant="nav" aria-current={page === "tools" ? "page" : undefined} onClick={() => setPage("tools")}>
+              <IconGrid />
+              <span className="label">{t.nav.tools}</span>
             </Button>
             <Button
               variant="nav"
@@ -156,14 +164,9 @@ function Shell() {
           </div>
         </aside>
         <div className="content">
-          <header className="topbar">
-            <div>
-              <h1>{t.nav[page]}</h1>
-              <p className="sub">{page === "devices" ? t.subtitle : page === "mirror" ? t.mirror.subtitle : page === "wall" ? t.wall.subtitle : page === "flows" ? t.flow.subtitle : page === "cloud" ? t.cloud.subtitle : page === "snapshots" ? t.snapshot.subtitle : t.projects.subtitle}</p>
-            </div>
-            <span className="grow" />
-            <DeviceSwitcher />
-          </header>
+          <PageHeader title={t.nav[page]}
+            description={page === "devices" ? t.subtitle : page === "mirror" ? t.mirror.subtitle : page === "snapshots" ? t.snapshot.subtitle : page === "tools" ? t.tools.hint : page === "wall" ? t.wall.subtitle : page === "flows" ? t.flow.subtitle : page === "cloud" ? t.cloud.subtitle : t.projects.subtitle}
+            actions={<DeviceSwitcher />} />
           {!inShell && (
             <Alert tone="warn" className="mx-sp-5 mb-sp-4">
               {t.demoBanner}
@@ -174,10 +177,12 @@ function Shell() {
               <DevicePage refreshToken={shortcuts.refreshToken} focusToken={shortcuts.focusToken} onNavigate={setPage} />
             ) : page === "mirror" ? (
               <MirrorPage />
+            ) : page === "tools" ? (
+              <ToolsPage />
             ) : page === "wall" ? (
               <WallPage />
             ) : page === "flows" ? (
-              <FlowPage />
+              <FlowPage onDirtyChange={setFlowUnsaved} />
             ) : page === "cloud" ? (
               <CloudPage />
             ) : null}

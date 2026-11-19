@@ -74,7 +74,7 @@ echo "== android: Web IDE hover / signature-help index up to date =="
 "$PY" "$ROOT/scripts/gen_editor_docs.py" --check
 echo "== android: Web IDE state + HTTP contract + browser UI (headless Chrome if found) =="
 if command -v node >/dev/null 2>&1; then
-  node --test scripts/tests/*.test.cjs
+  XSCRIPT_WEBIDE_PYTHON="${XSCRIPT_WEBIDE_PYTHON:-$RT_PY}" "$PY" scripts/dev.py check webide
 else
   echo "skipped (node is required for Web IDE tests)"
 fi

@@ -25,11 +25,13 @@ class DevError(Exception):
     """An actionable local setup error."""
 
 
-def child_env(python_paths: tuple[str, ...] = ()) -> dict[str, str]:
+def child_env(python_paths: tuple[str, ...] = (), fixture_python: str | None = None) -> dict[str, str]:
     env = dict(os.environ, PYTHONUTF8="1")
     # Existing Node fixtures accept these overrides; Windows often has no python3.
     env.setdefault("PYTHON", sys.executable)
     env.setdefault("XSCRIPT_TEST_PYTHON", sys.executable)
+    if fixture_python:
+        env.update(PYTHON=fixture_python, XSCRIPT_TEST_PYTHON=fixture_python)
     for key in ("NO_PROXY", "no_proxy"):
         entries = [item for item in env.get(key, "").split(",") if item]
         env[key] = ",".join(dict.fromkeys([*entries, "127.0.0.1", "localhost"]))
@@ -42,11 +44,11 @@ def child_env(python_paths: tuple[str, ...] = ()) -> dict[str, str]:
 
 
 def run(args: list[str], *, cwd: Path = ROOT, dry_run: bool = False,
-        python_paths: tuple[str, ...] = ()) -> None:
+        python_paths: tuple[str, ...] = (), fixture_python: str | None = None) -> None:
     print(f"[{cwd.relative_to(ROOT) if cwd.is_relative_to(ROOT) else cwd}] "
           + subprocess.list2cmdline([str(arg) for arg in args]), flush=True)
     if not dry_run:
-        subprocess.run(args, cwd=cwd, env=child_env(python_paths), check=True)
+        subprocess.run(args, cwd=cwd, env=child_env(python_paths, fixture_python), check=True)
 
 
 def executable(name: str, dry_run: bool = False) -> str:
@@ -67,8 +69,8 @@ def supported_node(version: str) -> bool:
             or (24, 15, 0) <= value < (25, 0, 0) or value >= (26, 0, 0))
 
 
-def venv_python() -> Path:
-    return ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+def venv_python(folder: str = ".venv") -> Path:
+    return ROOT / folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def require_python(dry_run: bool) -> str:
@@ -76,6 +78,19 @@ def require_python(dry_run: bool) -> str:
     if not path.is_file() and not dry_run:
         raise DevError("Missing .venv. Run: python scripts/dev.py setup python")
     return str(path)
+
+
+def webide_python(dry_run: bool) -> str:
+    local = venv_python(".venv-rt")
+    override = os.environ.get("XSCRIPT_WEBIDE_PYTHON") or os.environ.get("XSCRIPT_TEST_PYTHON") or os.environ.get("PYTHON")
+    py = override or (str(local) if local.is_file() or dry_run else sys.executable)
+    if not dry_run:
+        try:
+            run([py, "-c", "import cv2, numpy"], fixture_python=py)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise DevError("Web IDE tests need a Python with NumPy and OpenCV. Run with Python 3.10: "
+                           "python scripts/dev.py setup webide; or set XSCRIPT_WEBIDE_PYTHON.") from exc
+    return py
 
 
 def doctor() -> None:
@@ -110,6 +125,18 @@ def setup(targets: list[str], dry_run: bool) -> None:
                 run([sys.executable, "-m", "venv", str(ROOT / ".venv")], dry_run=dry_run)
             run([str(py), "-m", "pip", "install", "-e", "backend[test]", "-e", "ide/mcp-server[test]"],
                 dry_run=dry_run)
+        elif target == "webide":
+            folder = ROOT / ".venv-rt"
+            py = venv_python(".venv-rt")
+            if not dry_run and sys.version_info[:2] != (3, 10):
+                raise DevError("Run setup webide with Python 3.10 (use py -3.10 on Windows).")
+            if not py.is_file():
+                if folder.exists() and not dry_run:
+                    raise DevError(".venv-rt exists but has no Python executable. Repair it or use a fresh checkout.")
+                run([sys.executable, "-m", "venv", str(folder)], dry_run=dry_run)
+            run([str(py), "-c", "import sys; raise SystemExit(sys.version_info[:2] != (3, 10))"], dry_run=dry_run)
+            run([str(py), "-m", "ensurepip"], dry_run=dry_run)
+            run([str(py), "-m", "pip", "install", "-r", "scripts/webide-test-requirements.txt"], dry_run=dry_run)
         else:
             run([executable("npm", dry_run), "ci"], cwd=ROOT / PACKAGES[target], dry_run=dry_run)
 
@@ -152,14 +179,15 @@ def check(targets: list[str], dry_run: bool) -> None:
             # Windows browser instances compete heavily at startup; run every file
             # in order so the portable command also works on a normal desktop.
             concurrency = ["--test-concurrency=1"] if os.name == "nt" else []
-            run([executable("node", dry_run), "--test", *concurrency, *files], dry_run=dry_run)
+            run([executable("node", dry_run), "--test", *concurrency, *files], dry_run=dry_run,
+                fixture_python=webide_python(dry_run))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="Report local tools; Android tools are optional")
-    for name, choices, defaults in (("setup", ("python", *PACKAGES), ["python", "console"]),
+    for name, choices, defaults in (("setup", ("python", *PACKAGES, "webide"), ["python", "console"]),
                                     ("check", TARGETS, ["repo"])):
         command = commands.add_parser(name)
         command.add_argument("targets", nargs="*", metavar="TARGET",

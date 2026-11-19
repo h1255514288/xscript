@@ -181,6 +181,7 @@ async def test_adb_not_found(monkeypatch):
     monkeypatch.delenv("ANDROID_HOME", raising=False)
     monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
     monkeypatch.setenv("HOME", "/nonexistent-home")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     adb = AdbService()
     with pytest.raises(AdbError) as e:
         await adb.devices()

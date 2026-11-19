@@ -60,27 +60,27 @@ class FileSaver(QObject):
 class FileOpener(QObject):
     """Open a shell-selected file; the web page never supplies a filesystem path."""
 
-    _ask = Signal(object, str, str)
+    _ask = Signal(object, str, str, str)
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self._parent = parent
         self._ask.connect(self._show, Qt.ConnectionType.QueuedConnection)
 
-    def _show(self, fut: concurrent.futures.Future, title: str, filt: str) -> None:
+    def _show(self, fut: concurrent.futures.Future, title: str, name: str, filt: str) -> None:
         if fut.done():
             return
         try:
-            path, _selected = QFileDialog.getOpenFileName(self._parent, title, "", filt)
+            path, _selected = QFileDialog.getOpenFileName(self._parent, title, name, filt)
             if not fut.done():
                 fut.set_result(path or None)
         except Exception as e:  # pragma: no cover - Qt failure
             if not fut.done():
                 fut.set_exception(e)
 
-    async def open(self, title: str = "打开节点快照", filt: str = "XScript nodes (*.xscript-nodes.json)") -> str | None:
+    async def open(self, title: str, name: str, filt: str) -> str | None:
         fut: concurrent.futures.Future = concurrent.futures.Future()
-        self._ask.emit(fut, title, filt)
+        self._ask.emit(fut, title, name, filt)
         return await asyncio.wrap_future(fut)
 
 

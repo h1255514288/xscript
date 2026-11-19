@@ -515,6 +515,6 @@ def test_native_file_opener_returns_shell_selection_and_cancel(monkeypatch):
     opener = dialogs.FileOpener(None)
     for title, expected in (("open", "C:/chosen.xscript-nodes.json"), ("cancel", None)):
         future = concurrent.futures.Future()
-        opener._show(future, title, "nodes")
+        opener._show(future, title, "", "nodes")
         assert future.result() == expected
     assert seen == [("open", "", "nodes"), ("cancel", "", "nodes")]

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { App as AntApp } from "antd";
@@ -116,7 +116,7 @@ describe("打包工作台读取状态", () => {
     renderPage();
     await screen.findByText("测试任务 1");
     expect(screen.getByText("当前页 · 构建中 1 · 排队 0")).toBeTruthy();
-    fireEvent.click(document.querySelector(".ant-pagination-item-2")!);
+    fireEvent.click(within(screen.getByTitle("2")).getByRole("button"));
     expect(await screen.findByText("正在加载第 2 页，下方暂时显示上一页记录。")).toBeTruthy();
     expect(screen.queryByText("当前页 · 构建中 1 · 排队 0")).toBeNull();
     finish(json({ items: [job(11, "succeeded")], total: 11 }));
@@ -129,7 +129,7 @@ describe("打包工作台读取状态", () => {
     jobs = (page) => page === 2 ? json({ items: [], total: 1 }) : json({ items: [job(1)], total: 11 });
     renderPage();
     await screen.findByText("测试任务 1");
-    fireEvent.click(document.querySelector(".ant-pagination-item-2")!);
+    fireEvent.click(within(screen.getByTitle("2")).getByRole("button"));
     expect(await screen.findByText("当前页没有打包记录")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "返回第一页" }));
     expect(await screen.findByText("测试任务 1")).toBeTruthy();
@@ -139,7 +139,7 @@ describe("打包工作台读取状态", () => {
     jobs = (page) => page === 2 ? json({ error: "第二页不可用" }, 503) : json({ items: [job(1)], total: 11 });
     renderPage();
     await screen.findByText("测试任务 1");
-    fireEvent.click(document.querySelector(".ant-pagination-item-2")!);
+    fireEvent.click(within(screen.getByTitle("2")).getByRole("button"));
     expect(await screen.findByText("打包记录加载失败")).toBeTruthy();
     expect(screen.queryByText("还没有打包记录")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回第一页" }));
