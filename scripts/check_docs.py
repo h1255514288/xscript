@@ -31,7 +31,8 @@ HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$", re.M)
 
 
 def tracked(*patterns: str) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z", *patterns], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["git", "ls-files", "-z", *patterns], cwd=ROOT,
+                         capture_output=True, encoding="utf-8", errors="surrogateescape", check=True).stdout
     return [p for p in out.split("\0") if p]
 
 
