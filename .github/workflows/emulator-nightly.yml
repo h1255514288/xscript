@@ -1,5 +1,6 @@
 # Device checks on a throwaway emulator: the 十分钟上手 sample + OCR smoke + landscape screen.size(), and the home
 # screen's developer-address states incl. the USB-only dialog's copied command (scripts/ci_emulator_checks.sh). Nightly, on demand, and on pull requests that change these checks. Plus soft 小程序列表/运行日志 benchmarks (scripts/bench/device_screens.py).
+# A separate 16 KB kernel runs the Python native libraries and built-in OCR against the debug APK.
 name: emulator nightly
 
 on:
@@ -10,6 +11,13 @@ on:
     paths:
       - .github/workflows/emulator-nightly.yml
       - scripts/ci_emulator_checks.sh
+      - scripts/ci_emulator_16kb.sh
+      - scripts/check_16kb.py
+      - scripts/device_native_e2e.py
+      - scripts/tests/test_device_native_e2e.py
+      - scripts/devauth.py
+      - android/app/build.gradle.kts
+      - android/app/src/main/AndroidManifest.xml
       - scripts/device_endpoint_e2e.py
       - scripts/device_guide_smoke.py
       - scripts/device_pairing_copy_e2e.py
@@ -28,7 +36,19 @@ concurrency:
 
 jobs:
   emulator:
-    name: emulator checks (API 34 x86_64)
+    name: emulator checks (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: API 34 x86_64
+            api: 34
+            target: google_apis
+            script: scripts/ci_emulator_checks.sh
+          - label: API 36 x86_64 16 KB
+            api: 36
+            target: google_apis_ps16k
+            script: scripts/ci_emulator_16kb.sh
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -63,15 +83,15 @@ jobs:
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 34
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           cores: 4
           ram-size: 4096M
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: touch .emulator-booted-1 && ANDROID_SERIAL=emulator-5554 bash scripts/ci_emulator_checks.sh
+          script: touch .emulator-booted-1 && ANDROID_SERIAL=emulator-5554 bash ${{ matrix.script }}
       - name: Note the emulator-boot retry
         if: steps.emu.outcome == 'failure' && hashFiles('.emulator-booted-1') == ''
         run: |
@@ -82,15 +102,21 @@ jobs:
         if: steps.emu.outcome == 'failure' && hashFiles('.emulator-booted-1') == ''
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 34
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           cores: 4
           ram-size: 4096M
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: touch .emulator-booted-2 && ANDROID_SERIAL=emulator-5554 bash scripts/ci_emulator_checks.sh
+          script: touch .emulator-booted-2 && ANDROID_SERIAL=emulator-5554 bash ${{ matrix.script }}
       - name: Fail when the checks failed on the first try
         if: steps.emu.outcome == 'failure' && hashFiles('.emulator-booted-1') != ''
         run: exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.target == 'google_apis_ps16k' }}
+        with:
+          name: android-emulator-16kb
+          path: build/emulator-16kb/
+          if-no-files-found: warn

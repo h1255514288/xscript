@@ -35,6 +35,20 @@ python scripts/check_16kb.py android/app/build/outputs/apk/debug/app-debug.apk -
 
 CI 的 Debug 作业同时执行 Android Lint，并保存 Lint 与 APK 兼容报告。文件权限在 API 26–29 申请实际的读取与写入运行时权限，API 30+ 使用所有文件访问设置；拒绝时首页与工程引导保持未授权状态。安装器或浏览器不可用时，打包应用的更新弹窗会给出错误提示并允许重试。第二轮改进及验证边界见 [后续记录](../docs/features/FEATURE-027-followup.md)。
 
+### 16 KB 模拟器运行验收
+
+Nightly 保留 API 34 用例，并另用 Google API 36 的 `google_apis_ps16k` x86_64 镜像检查 NumPy、OpenCV、Pillow/FreeType 和内置 ML Kit OCR。先用 `adb shell getconf PAGE_SIZE` 要求内核页大小为 `16384`，再安装 APK 并运行样例。产物 `android-emulator-16kb` 分别保存内核页大小、带 APK 摘要的静态检查，以及脚本进程报告的页大小和执行结果。**兼容模式下运行通过不等于原生 16 KB 对齐通过。**
+
+本地复验（仅使用空白或可丢弃的 API 36 16 KB AVD；脚本会安装或覆盖其 Debug App）：
+
+```bash
+sdkmanager 'system-images;android-36;google_apis_ps16k;x86_64'
+# 在 Android Studio Device Manager 用该镜像创建并启动临时 AVD；通过 adb devices 确认序列号。
+ANDROID_SERIAL=emulator-5554 APK=android/app/build/outputs/apk/debug/app-debug.apk bash scripts/ci_emulator_16kb.sh
+```
+
+已有开发连接时也可独立运行 `python scripts/device_native_e2e.py http://127.0.0.1:19860 --json build/native-runtime.json`。它不清空历史日志、不覆盖已有工程，且拒绝在已有脚本运行时启动。OCR 识别的是测试生成的固定文字图片，无需截屏授权。这个用例不覆盖 ARM64 真机、厂商后台策略或真实屏幕 OCR。
+
 ### 正式版签名
 
 主应用从 Git 忽略目录中的 `keys/release.properties` 读取签名配置，也可通过

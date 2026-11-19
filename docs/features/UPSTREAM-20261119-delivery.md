@@ -33,7 +33,7 @@
 
 ## 未完成验证或不在本次范围
 
-- Android：实际 Debug APK 的 ZIP 对齐通过，206 个 ELF 中 46 个仍低于 16 KB，普通兼容策略通过，原生严格模式失败。至少补验一台 16 KB Android 设备的安装、NumPy/OpenCV/OCR 与后台运行；不得将兼容模式视为原生对齐。
+- Android：实际 Debug APK 的 ZIP 对齐通过，206 个 ELF 中 46 个仍低于 16 KB，普通兼容策略通过，原生严格模式失败。已加入 16 KB 模拟器运行检查，仍待实际 CI 执行及 ARM64 真机验证；不得将兼容模式视为原生对齐。
 - 未验证带发布签名的升级/安装、macOS 截图基线、设备真机或生产云存储端到端请求。OSS/COS 已通过本地 mock 覆盖，未配置真实凭据。
 - PyCharm 已完成 Windows 本地测试和打包；仍未运行对 2024.2.6 与 2025.1.6 两个版本的 Plugin Verifier 矩阵，也未在用户已安装的 IDE 中加载；保留对应 CI 作业。
 - 所有修改仅在本地提交；未推送、合并共享分支或发布。保留原工作区三个未跟踪的临时截图，未纳入提交。
@@ -49,3 +49,10 @@
 - JetBrains 缓存跳转域名解析失败后，使用官方直连仓库取得锁定的 PyCharm Community `2024.2.6`；复用本机带编译器的 JDK 21。未修改平台目标或 Gradle 构建配置。
 - 在独立构建目录运行 `test buildPlugin`，87 项通过，无跳过。`XSCRIPT_TEST_PYTHON` 指定实际 Python 解释器，设备客户端测试使用本机模拟设备，不连接真机。
 - 本机产物 `build/pycharm-windows-validation/distributions/xscript-pycharm-0.6.1.zip` 通过 ZIP 完整性检查；插件版本为 `0.6.1`、最低兼容构建号为 `242`，同时包含 `xscript` 和 `ascript` 的补全声明。入口为 PyCharm **Settings → Plugins → Install Plugin from Disk…**；本次未安装或发布。
+
+## Android 16 KB：依赖复核与运行验收入口
+
+- 2026-11-19 从 [Chaquopy 官方 wheel 索引](https://chaquo.com/pypi-13.1/) 下载 14 个候选包，逐个验证 ZIP 完整性并审查实际 ELF `PT_LOAD`。NumPy 1.26.2 虽提供两种 CPython 3.10 wheel，但两种 ABI 各 19 个 ELF 全为 4 KB；OpenCV 4.5.1.48 和 FreeType 2.9.1 的候选也均未对齐。x86_64 的 OpenBLAS、libgfortran、libjpeg、libpng 仍未对齐。这批官方候选不能消除原生对齐缺口，因此保留现有依赖和兼容策略，不改 ELF 头或放宽严格检查。
+- 本机实际 Debug APK 再检为 206 个 ELF、46 个低于 16 KB，ZIP 对齐通过；普通模式退出 `0`，严格模式退出 `1`。APK SHA-256 为 `22d34d06c511fd6a49a8ceed266ee1c4f96d8ff96611c45e88cf23a11cf81dc5`，wheel 审计及 APK 报告在本机忽略目录 `build/android-16kb-20261119/`。
+- 新增 API 36 x86_64 16 KB 夜间 CI 分支，使用 Google 官方系统镜像。验收从实际系统读取 `PAGE_SIZE`，使用现有 HTTP 接口运行隔离的合成数据样例，覆盖 NumPy 数值、OpenCV 图像、Pillow/FreeType 和内置 OCR。静态 APK、系统页大小和运行结果单独记录，步骤见 [Android 开发说明](../../android/README.md#16-kb-模拟器运行验收)。
+- 本机 ADB 无设备，模拟器硬件加速检查失败；未安装系统组件或更改系统设置。74 项相关本机测试及仓库检查通过；已用模拟 ADB 核对编排（4 KB 在安装前拒绝，16 KB 分支传播失败并释放端口转发）。远端 CI 未运行，真实 16 KB 运行、ARM64 和后台保活均未验收。

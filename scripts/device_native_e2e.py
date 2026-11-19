@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""Every 4 KB-aligned native module of the Python wheels, exercised on a device or emulator (16 KB or 4 KB pages).
+"""Exercise the Python wheels with native code on a device or emulator (16 KB or 4 KB pages).
 
     adb -s emulator-5554 forward tcp:19860 tcp:9860
     python3 scripts/device_native_e2e.py http://127.0.0.1:19860
 
 numpy (core, linalg + OpenBLAS + libgfortran, fft, random), OpenCV (codecs, filters, template matching,
 contours), Pillow (_imaging, _imagingft/FreeType, _imagingmath, _imagingmorph) and the app's own image helpers
-(xscript.android.image) run in one project; the exit code is non-zero if any check fails.
-Prints the page size and whether the app runs in 16 KB backcompat mode. Creates/deletes project `_native_e2e`.
+(xscript.android.image) and built-in OCR run in one disposable project. OCR uses a synthetic image,
+without screen-capture permission. Exit is non-zero if a check fails or cannot be completed.
+The Python page size is reported independently of the emulator kernel page size; neither proves
+all APK libraries are natively aligned.
 """
-import base64, json, os, sys, time, urllib.request
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import time
+import urllib.request
+from uuid import uuid4
+
 import devauth  # scripts/devauth.py: pairing code (XSCRIPT_TOKEN or adb)
 
-os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
-BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:9860").rstrip("/")
-PROJECT = "_native_e2e"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 SCRIPT = r'''
-import json, os, sys, time, traceback, mmap
+import json, os, time, mmap
 checks = {}
 
 def check(name, fn):
@@ -29,10 +36,17 @@ def check(name, fn):
     except Exception as e:
         checks[name] = {"ok": False, "ms": int((time.time() - t) * 1000), "detail": (type(e).__name__ + ": " + str(e))[:200]}
 
-import numpy as np
-import cv2
-import PIL
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops, ImageMorph
+def emit_result():
+    print(RESULT_TAG + json.dumps({"page_size": mmap.PAGESIZE, "checks": checks}), flush=True)
+
+try:
+    import numpy as np
+    import cv2
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops, ImageMorph
+except Exception as error:
+    checks["native library imports"] = {"ok": False, "detail": (type(error).__name__ + ": " + str(error))[:200]}
+    emit_result()
+    raise
 
 def np_core():
     a = np.arange(12, dtype=np.float64).reshape(3, 4)
@@ -94,11 +108,15 @@ def pil_basic():
     assert Image.fromarray(np.asarray(im)).tobytes() == im.tobytes()
 check("PIL _imaging, filters, numpy interop", pil_basic)
 
+def system_font_path():
+    for p in ("/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf",
+              "/system/fonts/DroidSans.ttf", "/system/fonts/NotoSansCJK-Regular.ttc"):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError("no system font")
+
 def pil_font():
-    path = None
-    for p in ("/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf", "/system/fonts/NotoSansCJK-Regular.ttc"):
-        if os.path.exists(p): path = p; break
-    assert path, "no system font"
+    path = system_font_path()
     f = ImageFont.truetype(path, 28)
     im = Image.new("L", (200, 50), 255)
     ImageDraw.Draw(im).text((5, 5), "Hello 123", font=f, fill=0)
@@ -120,60 +138,103 @@ def app_image():
     return "%d names" % len(names)
 check("xscript.android.image imports", app_image)
 
-page = mmap.PAGESIZE
-res = {"page_size": page, "checks": checks}
-print("NATIVE_RESULT " + json.dumps(res), flush=True)
+def built_in_ocr():
+    from xscript.android import screen
+    im = Image.new("RGB", (600, 160), "white")
+    font = ImageFont.truetype(system_font_path(), 58)
+    ImageDraw.Draw(im).text((24, 30), "HELLO 123", font=font, fill="black")
+    text = " ".join(line.text for line in screen.ocr(image=im, engine="mlkit"))
+    assert "HELLO123" in "".join(text.upper().split()), text
+check("ML Kit OCR (synthetic image)", built_in_ocr)
+
+emit_result()
 '''
 
 
-def api(method, path, body=None, timeout=60):
-    req = urllib.request.Request(BASE + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers=devauth.headers(BASE, {"Content-Type": "application/json"}))
-    with OPENER.open(req, timeout=timeout) as r:
-        return json.load(r)
+def api(base, method, path, body=None):
+    req = urllib.request.Request(
+        base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+        headers=devauth.headers(base, {"Content-Type": "application/json"}),
+    )
+    with OPENER.open(req, timeout=15) as response:
+        return json.load(response)
 
 
-def main():
-    st = api("GET", "/status")
-    print("device:", st.get("model"), "sdk", st.get("sdk"))
+def read_result(call, since, tag, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        logs = call("GET", f"/logs?since={since}")
+        for entry in logs.get("entries", []):
+            line = entry["line"]
+            if line.startswith(tag):
+                return json.loads(line[len(tag):])
+        since = logs["next"]
+        time.sleep(1)
+    raise RuntimeError("probe produced no result (see the device's run log)")
+
+
+def require_idle(call):
+    if call("GET", "/status").get("running"):
+        raise RuntimeError("another project is already running; stop it or use a disposable emulator")
+
+
+def probe(call, timeout=120):
+    # Correlate the log entry and clean up only a project we successfully created.
+    name = "_native_e2e_" + uuid4().hex[:12]
+    path = "/projects/" + name
+    tag = f"NATIVE_RESULT {name} "
+    require_idle(call)
+    created = call("POST", path, {})
+    if created.get("ok") is not True or created.get("project") != name:
+        raise RuntimeError("device did not confirm creation of the probe project")
     try:
-        api("DELETE", "/projects/" + PROJECT)
-    except Exception:
-        pass
-    api("POST", "/projects/" + PROJECT, {})
-    result, lines = None, []
-    try:
-        api("PUT", "/projects/%s/files" % PROJECT, {"files": [{"path": "__init__.py", "encoding": "base64", "content": base64.b64encode(SCRIPT.encode()).decode()}]})
-        since = api("GET", "/logs?since=0").get("next", 0)
-        devauth.wait_idle(BASE)  # a script left running would refuse the run: 409
-        api("POST", "/projects/%s/run" % PROJECT, {})
-        t0 = time.time()
-        while time.time() - t0 < 120 and result is None:
-            logs = api("GET", "/logs?since=%d" % since)
-            since = logs.get("next", since)
-            for e in logs.get("entries", []):
-                lines.append(e["line"].rstrip())
-                if e["line"].startswith("NATIVE_RESULT "):
-                    result = json.loads(e["line"][len("NATIVE_RESULT "):])
-            if result is None and time.time() - t0 > 4 and not api("GET", "/status").get("running"):
-                break
-            time.sleep(1)
+        source = (f"RESULT_TAG = {tag!r}\n" + SCRIPT).encode()
+        uploaded = call("PUT", path + "/files", {"files": [
+            {"path": "__init__.py", "encoding": "base64", "content": base64.b64encode(source).decode()},
+        ]})
+        if uploaded.get("ok") is not True:
+            raise RuntimeError("device did not confirm upload of the probe project")
+        since = call("GET", "/logs?since=0")["next"]
+        require_idle(call)
+        started = call("POST", path + "/run", {})
+        if started.get("running") is not True or started.get("project") != name:
+            raise RuntimeError("device did not confirm startup of the probe project")
+        result = read_result(call, since, tag, timeout)
+        checks = result.get("checks") if isinstance(result, dict) else None
+        if not isinstance(checks, dict) or not checks or not all(
+            isinstance(item, dict) and type(item.get("ok")) is bool for item in checks.values()
+        ) or result.get("page_size") not in (4096, 16384):
+            raise RuntimeError("device returned invalid native probe results")
+        return result
     finally:
-        try:
-            api("DELETE", "/projects/" + PROJECT)
-        except Exception:
-            pass
-    if result is None:
-        print("no result; log tail:\n" + "\n".join(lines[-25:]))
-        print("FAIL")
-        return 1
-    print("page size on the device: %d bytes" % result["page_size"])
-    bad = 0
-    for name, c in result["checks"].items():
-        print("%s %-44s %4d ms %s" % ("PASS" if c["ok"] else "FAIL", name, c["ms"], c.get("detail") or ""))
-        bad += not c["ok"]
-    print("ALL PASS" if not bad else "FAILED: %d" % bad)
-    return 1 if bad else 0
+        if call("DELETE", path).get("ok") is not True:
+            raise RuntimeError("device did not confirm removal of the probe project")
 
 
-sys.exit(main())
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url", nargs="?", default="http://127.0.0.1:9860")
+    parser.add_argument("--json", type=Path, help="save machine-readable checks (also on failure)")
+    args = parser.parse_args(argv)
+    base = args.url.rstrip("/")
+    os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
+    report = {"passed": False}
+    try:
+        result = probe(lambda *params: api(base, *params))
+        checks = {name: {**item, "detail": devauth.mask(item.get("detail") or "")}
+                  for name, item in result["checks"].items()}
+        report.update(page_size=result["page_size"], checks=checks, passed=all(item["ok"] for item in checks.values()))
+        print(f"Page size reported by Python: {report['page_size']} bytes")
+        for name, item in checks.items():
+            print(f"{'PASS' if item['ok'] else 'FAIL'} {name}: {item['detail']}")
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        report["error"] = devauth.mask(str(error))
+        print("FAIL:", report["error"])
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
