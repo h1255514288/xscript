@@ -177,6 +177,36 @@ class OssTest(unittest.TestCase):
         bucket.put_object_from_file.assert_called_once()
         self.assertEqual(bucket.sign_url.call_count, 2)
 
+    def test_manifest_reuses_ready_objects_without_waiting_for_an_upload(self):
+        cfg = oss.from_settings(self.config, self.settings)
+        key = "warm-only-test.zip"
+        started, release = threading.Event(), threading.Event()
+
+        def upload(*args):
+            started.set()
+            if not release.wait(timeout=5):
+                raise AssertionError("test did not release the prewarm job")
+
+        self.assertIsNone(oss.ready_url(cfg, key))
+        self.assertTrue(oss.needs_warm(cfg, key))
+        with (mock.patch.object(oss, "publish", side_effect=upload) as publish,
+              mock.patch.object(oss, "url", return_value="https://bucket.example.com/fresh") as sign,
+              ThreadPoolExecutor(max_workers=1) as pool):
+            pending = pool.submit(oss.prepare, cfg, Path("bundle.zip"), key)
+            try:
+                self.assertTrue(started.wait(timeout=5))
+                self.assertIsNone(oss.ready_url(cfg, key))
+                self.assertFalse(oss.needs_warm(cfg, key))
+                oss.prepare(cfg, Path("bundle.zip"), key)  # A duplicate never waits on cloud I/O.
+                publish.assert_called_once()
+                sign.assert_not_called()
+            finally:
+                release.set()
+            pending.result(timeout=5)
+            self.assertEqual(oss.ready_url(cfg, key), "https://bucket.example.com/fresh")
+            sign.assert_called_once_with(cfg, key)
+            self.assertFalse(oss.needs_warm(cfg, key))
+
     def test_probe_reads_selected_url_and_removes_each_unique_object(self):
         for public_base in ("", "https://cdn.example.com"):
             with self.subTest(public_base=public_base):

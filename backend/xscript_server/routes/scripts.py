@@ -238,6 +238,8 @@ async def upload_version(script_id: int, request: Request, background: Backgroun
 
 def warm_oss(c, script_id: int, version_id: int) -> None:
     """Best-effort pre-upload of the bundle so the first /pub/update response is fast."""
+    if c.config.update_storage.provider != "local":
+        return  # Explicit OSS/COS storage takes precedence over legacy console settings.
     try:
         with c.db.session() as s:
             sc = s.get(Script, script_id)
@@ -249,10 +251,10 @@ def warm_oss(c, script_id: int, version_id: int) -> None:
         if not cfg.active:
             return
         path, digest, _ = store.bundle(c.config, script_id, version_id, protect)
-        objectstore.publish(cfg, path, objectstore.bundle_key(cfg, channel, code, digest))
+        objectstore.prepare(cfg, path, objectstore.bundle_key(cfg, channel, code, digest))
     except Exception as e:
         # Cloud SDK exceptions may contain signed URLs or credentials.
-        log.warning("热更新包预上传 OSS 失败，将在 /pub/update 时重试（%s）", type(e).__name__)
+        log.warning("热更新包预上传 OSS 失败，使用本源并稍后重试（%s）", type(e).__name__)
 
 
 class PublishIn(BaseModel):
@@ -413,7 +415,7 @@ async def deploy(script_id: int, body: DeployIn, request: Request, p: Principal 
 # ---------------------------------------------------------------- 热更新 (public, packed apps)
 
 @public.get("/update")
-def check_update(request: Request, response: Response, channel: str = "", code: int = 0,
+def check_update(request: Request, response: Response, background: BackgroundTasks, channel: str = "", code: int = 0,
                  s: Session = Depends(db_session)):
     """Latest published version for a channel, as a signed manifest the app verifies."""
     # Includes time-limited OSS URLs, and publication / rollback must take effect immediately.
@@ -425,9 +427,8 @@ def check_update(request: Request, response: Response, channel: str = "", code: 
     if v is None or v.version_code == code:
         return {"update": False}
     c = ctx(request)
-    settings = get_settings(s)
     try:
-        bundle_path, digest, size = store.bundle(c.config, sc.id, v.id, sc.protect)
+        _, digest, size = store.bundle(c.config, sc.id, v.id, sc.protect)
     except RuntimeError as e:
         raise HTTPException(503, str(e)) from None
     manifest = {"channel": sc.channel, "project": sc.project_name, "version": v.version,
@@ -435,15 +436,18 @@ def check_update(request: Request, response: Response, channel: str = "", code: 
     local_url = "/pub/bundle/%s/%d.zip" % (sc.channel, v.version_code)
     download_url = local_url
     try:
-        oss_config = objectstore.from_settings(c.config, settings)
-        if c.config.update_storage.provider == "local" and oss_config.active:
-            download_url = objectstore.publish(
-                oss_config, bundle_path, objectstore.bundle_key(oss_config, sc.channel, v.version_code, digest),
-            )
+        if c.config.update_storage.provider == "local":
+            oss_config = objectstore.from_settings(c.config, get_settings(s))
+            if oss_config.active:
+                key = objectstore.bundle_key(oss_config, sc.channel, v.version_code, digest)
+                ready = objectstore.ready_url(oss_config, key)
+                if ready:
+                    download_url = ready
+                elif objectstore.needs_warm(oss_config, key):
+                    background.add_task(warm_oss, c, sc.id, v.id)
     except Exception as e:
-        # OSS is an optimization; the signed manifest + local download endpoint remain available.
-        # Do not expose SDK exceptions: they may contain signed URLs or credentials.
-        log.warning("热更新包上传 OSS 失败，回退到本地下载（%s）", type(e).__name__)
+        # An optional cloud credential or signer must never make the verified origin unavailable.
+        log.warning("热更新 OSS 链接不可用，回退到本地下载（%s）", type(e).__name__)
     return {"update": True, "manifest": licensing.sign(c.key, manifest), "notes": v.notes,
             "url": download_url, "fallback_url": (local_url + "?source=true"
                 if c.config.update_storage.provider != "local" else local_url)}

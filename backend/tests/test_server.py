@@ -553,13 +553,17 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         params = {"channel": sc["channel"], "code": 0}
         pubkey = (await self.admin.get("/api/cards/public-key")).json()["public_key"]
         try:
-            with mock.patch.object(oss, "publish", return_value="https://cdn.example.com/test.zip"):
+            with mock.patch.object(oss, "publish") as upload, \
+                    mock.patch.object(oss, "url", return_value="https://cdn.example.com/test.zip"):
+                cold = await self.admin.get("/pub/update", params=params)
+                self.assertEqual(cold.json()["url"], cold.json()["fallback_url"])
                 r = await self.admin.get("/pub/update", params=params)
+                upload.assert_called_once()
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()["url"], "https://cdn.example.com/test.zip")
             manifest = licensing.verify(pubkey, r.json()["manifest"])
             self.assertEqual(manifest["project"], "ossdemo")
-            with mock.patch.object(oss, "publish", side_effect=OSError("OSS offline")):
+            with mock.patch.object(oss, "url", side_effect=OSError("OSS signer unavailable")):
                 r = await self.admin.get("/pub/update", params=params)
             self.assertEqual(r.status_code, 200, r.text)
             self.assertTrue(r.json()["url"].startswith("/pub/bundle/"))

@@ -1,10 +1,8 @@
 """Aliyun OSS for 热更新 bundles (optional CDN delivery).
 
-When OSS is enabled and configured, `/pub/update` uploads the published bundle once and hands
-the app an OSS URL (a signed URL, or a CDN/custom domain when `oss_public_base` is set). If the
-upload fails the endpoint falls back to serving `/pub/bundle/...` itself, so hot updates keep
-working even when OSS is down or misconfigured. The signed manifest is unchanged: the app still
-checks the zip's sha256 before installing it.
+Enabled OSS bundles are prepared in the background. `/pub/update` signs a fresh OSS
+URL when the immutable object is ready and advertises the local URL otherwise.
+The signed manifest is unchanged: the app still checks the ZIP's SHA-256.
 """
 
 from __future__ import annotations
@@ -223,6 +221,55 @@ _buckets: OrderedDict[tuple[str, str, str, str], Any] = OrderedDict()
 # Fixed stripes keep concurrent prewarming and app checks from uploading the same
 # immutable object twice, without retaining a lock for every historical bundle.
 _publish_locks = tuple(threading.Lock() for _ in range(32))
+
+
+# Process-local hints, not a source of truth. After a restart or expiration a
+# request can use the verified origin while a worker rechecks the immutable object.
+_WARM_READY_SECONDS = 900
+_WARM_RETRY_SECONDS = 60
+_MAX_WARM_ENTRIES = 256
+_MAX_WARM_JOBS = 4
+_warm_results: OrderedDict[tuple[OssConfig, str], tuple[bool, float]] = OrderedDict()
+_warm_running: set[tuple[OssConfig, str]] = set()
+
+
+def ready_url(cfg: OssConfig, object_key: str) -> str | None:
+    """Sign locally only; do not check or upload the object on the manifest path."""
+    with _lock:
+        entry = _warm_results.get((cfg, object_key))
+        ready = entry is not None and entry[0] and entry[1] > time.monotonic()
+    return url(cfg, object_key) if ready else None
+
+
+def needs_warm(cfg: OssConfig, object_key: str) -> bool:
+    key = (cfg, object_key)
+    with _lock:
+        entry = _warm_results.get(key)
+        return (len(_warm_running) < _MAX_WARM_JOBS and key not in _warm_running
+                and (entry is None or entry[1] <= time.monotonic()))
+
+
+def prepare(cfg: OssConfig, path: Path, object_key: str) -> None:
+    """One best-effort preparation per key, with bounded work and failure backoff."""
+    key = (cfg, object_key)
+    with _lock:
+        entry = _warm_results.get(key)
+        if (key in _warm_running or len(_warm_running) >= _MAX_WARM_JOBS
+                or (entry is not None and entry[1] > time.monotonic())):
+            return
+        _warm_running.add(key)
+    ready = False
+    try:
+        publish(cfg, path, object_key)
+        ready = True
+    finally:
+        with _lock:
+            _warm_running.discard(key)
+            expires = time.monotonic() + (_WARM_READY_SECONDS if ready else _WARM_RETRY_SECONDS)
+            _warm_results[key] = (ready, expires)
+            _warm_results.move_to_end(key)
+            while len(_warm_results) > _MAX_WARM_ENTRIES:
+                _warm_results.popitem(last=False)
 
 
 def _bucket(cfg: OssConfig):

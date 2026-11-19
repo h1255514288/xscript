@@ -79,8 +79,15 @@ class HotUpdateDeliveryTest(unittest.TestCase):
     def test_signed_manifest_has_usable_local_fallback_and_is_never_cached(self):
         version = self.upload()
         self.enable_oss()
-        with mock.patch.object(oss, "publish", return_value="https://cdn.example.test/update.zip?signature=synthetic"):
+        signed_url = "https://cdn.example.test/update.zip?signature=synthetic"
+        with (
+            mock.patch.object(oss, "publish", return_value=signed_url) as publish,
+            mock.patch.object(oss, "url", return_value=signed_url),
+        ):
+            cold = self.update()
             response = self.update()
+        self.assertEqual(cold.json()["url"], cold.json()["fallback_url"])
+        publish.assert_called_once()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
         data = response.json()
@@ -100,9 +107,13 @@ class HotUpdateDeliveryTest(unittest.TestCase):
     def test_object_url_is_generated_fresh_for_every_manifest(self):
         self.upload()
         self.enable_oss()
-        with mock.patch.object(oss, "publish", side_effect=["https://cdn.example.test/first", "https://cdn.example.test/second"]) as publish:
+        with mock.patch.object(oss, "publish") as publish, mock.patch.object(oss, "url", side_effect=[
+            "https://cdn.example.test/first", "https://cdn.example.test/second",
+        ]) as sign:
+            self.update()  # Cold worker serves from origin while preparing the object.
             first, second = self.update().json(), self.update().json()
-        self.assertEqual(publish.call_count, 2)
+        publish.assert_called_once()
+        self.assertEqual(sign.call_count, 2)
         self.assertNotEqual(first["url"], second["url"])
         self.assertEqual(first["fallback_url"], second["fallback_url"])
 
@@ -141,9 +152,12 @@ class HotUpdateDeliveryTest(unittest.TestCase):
     def test_oss_upload_error_falls_back_without_logging_sdk_credentials(self):
         self.upload()
         self.enable_oss()
-        with mock.patch.object(oss, "publish", side_effect=OSError("synthetic-secret?Signature=private")), \
+        with mock.patch.object(oss, "publish", side_effect=OSError("synthetic-secret?Signature=private")) as publish, \
                 self.assertLogs(scripts.log, level="WARNING") as logs:
             response = self.update()
+            repeated = self.update()
+        publish.assert_called_once()  # An outage does not trigger a retry on every manifest poll.
+        self.assertEqual(repeated.json()["url"], repeated.json()["fallback_url"])
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["url"], response.json()["fallback_url"])
         self.assertNotIn("synthetic-secret", " ".join(logs.output))
