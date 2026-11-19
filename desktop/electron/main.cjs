@@ -8,9 +8,16 @@ const { rendererRequest, trusted, staticPath } = require('./policy.cjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'xsapp', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const root = path.resolve(__dirname, '..');
 const smoke = process.argv.includes('--smoke');
-const devUrl = !app.isPackaged && process.env.XSCRIPT_DEV_URL;
+const smokeProfile = smoke && process.env.XSCRIPT_SMOKE_PROFILE;
+const devUrl = !smoke && !app.isPackaged && process.env.XSCRIPT_DEV_URL;
+if (smoke) {
+  if (app.isPackaged || !smokeProfile || !path.isAbsolute(smokeProfile)) throw new Error('Use npm run smoke from the Electron source checkout');
+  app.setPath('userData', smokeProfile);
+  app.setPath('sessionData', smokeProfile);
+}
 if (devUrl && !/^http:\/\/(localhost|127\.0\.0\.1):\d+\/?$/.test(devUrl)) throw new Error('Dev URL must be a loopback Vite origin');
-let backend, mainWindow, quitting = false, serviceDataDir;
+let backend, mainWindow, serviceDataDir;
+let quitting = false, exitCode = 0, smokePassed = false;
 const dataFlag = process.argv.indexOf('--data-dir');
 const cliDataDir = dataFlag >= 0 ? process.argv[dataFlag + 1] : undefined;
 const toolWindows = new Set();
@@ -88,19 +95,20 @@ function startBackend() {
   const python = process.env.XSCRIPT_PYTHON || path.join(pythonRoot, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const command = app.isPackaged ? bundled : python;
   const args = app.isPackaged ? [] : ['-m', 'xscript_desktop.electron_host'];
-  const dataDir = smoke ? path.join(app.getPath('temp'), `xscript-electron-smoke-${process.pid}`) : cliDataDir || process.env.XSCRIPT_DATA_DIR || app.getPath('userData');
+  const dataDir = smoke ? path.join(smokeProfile, 'service') : cliDataDir || process.env.XSCRIPT_DATA_DIR || app.getPath('userData');
   serviceDataDir = dataDir;
   args.push('--data-dir', dataDir, '--app-version', app.getVersion());
   if (app.isPackaged) args.push('--electron-executable', process.execPath, '--electron-pid', String(process.pid));
   if (smoke) args.push('--memory-secrets');
-  backend = new Backend(command, args, { cwd: app.isPackaged ? process.resourcesPath : pythonRoot, env: { ...process.env, ...updateEnvironment(), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
+  const updateEnv = smoke ? { XSCRIPT_UPDATE_PUBKEY: '' } : updateEnvironment();
+  backend = new Backend(command, args, { cwd: app.isPackaged ? process.resourcesPath : pythonRoot, env: { ...process.env, ...updateEnv, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
   backend.on('native', native);
   backend.on('message', json => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('xscript:message', json);
   });
   backend.on('failure', error => {
     console.error(error.message);
-    if (!quitting) { if (smoke) process.exitCode = 1; else dialog.showErrorBox('XScript 设备服务已停止', error.message); app.quit(); }
+    if (!quitting) { if (smoke) exitCode = 1; else dialog.showErrorBox('XScript 设备服务已停止', error.message); app.quit(); }
   });
 }
 async function createWindow() {
@@ -141,12 +149,15 @@ async function createWindow() {
   await mainWindow.loadURL(devUrl || 'xsapp://app/index.html');
 }
 app.whenReady().then(async () => {
-  const profile = process.platform === 'darwin' ? path.join(app.getPath('appData'), 'XScript')
-    : process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'XScript')
-    : path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local/share'), 'xscript');
-  fs.mkdirSync(profile, { recursive: true });
-  app.setPath('userData', profile);
+  if (!smoke) {
+    const profile = process.platform === 'darwin' ? path.join(app.getPath('appData'), 'XScript')
+      : process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'XScript')
+      : path.join(process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local/share'), 'xscript');
+    fs.mkdirSync(profile, { recursive: true });
+    app.setPath('userData', profile);
+  }
   const staticRoot = app.isPackaged ? path.join(process.resourcesPath, 'frontend') : path.join(root, 'app/xscript_desktop/resources/app');
+  if (smoke && !fs.existsSync(path.join(staticRoot, 'index.html'))) throw new Error('Built frontend missing; run npm run build before npm run smoke');
   startBackend();
   protocol.handle('xsapp', async request => {
     try {
@@ -169,7 +180,7 @@ app.whenReady().then(async () => {
     try {
       const request = rendererRequest(raw);
       backend.send(request);
-      if (request.method === 'app.hello' && request.params?.pingOk) {
+      if (request.method === 'app.hello' && request.params?.pingOk === true) {
         fs.mkdirSync(serviceDataDir, { recursive: true });
         fs.writeFileSync(path.join(serviceDataDir, 'electron-startup.json'), JSON.stringify({ version: app.getVersion(), pid: process.pid }));
       }
@@ -180,17 +191,27 @@ app.whenReady().then(async () => {
     { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] }, { role: 'windowMenu' },
   ]));
   await createWindow();
-  if (devUrl && !smoke) mainWindow.webContents.openDevTools({ mode: 'detach' });
-  if (process.argv.includes('--update-now')) {
+  if (devUrl) mainWindow.webContents.openDevTools({ mode: 'detach' });
+  if (!smoke && process.argv.includes('--update-now')) {
     const result = await backend.request('update', {}, 1800000);
     console.log('Update result:', result.state);
     if (result.state !== 'installing') app.quit();
   }
   if (smoke) {
-    // Renderer boot must round-trip ping + hello through preload, main and Python.
+    if (!await mainWindow.webContents.executeJavaScript("typeof window.xscriptElectron?.send === 'function'")) {
+      throw new Error('Electron preload bridge missing (browser demo is not a smoke pass)');
+    }
+    // The receipt is written when the renderer sends hello after verifying the ping nonce.
+    // The sidebar is mounted only after the renderer receives a successful hello response.
+    const receipt = path.join(serviceDataDir, 'electron-startup.json');
     let ready = false;
     for (let n = 0; n < 100; n++) {
-      ready = await mainWindow.webContents.executeJavaScript("!!document.querySelector('.sidebar')");
+      const status = await mainWindow.webContents.executeJavaScript(`({
+        mounted: !!document.querySelector('.sidebar'),
+        error: document.querySelector('#root > pre[role="alert"]')?.textContent,
+      })`);
+      if (status.error) throw new Error(status.error);
+      ready = status.mounted && fs.existsSync(receipt);
       if (ready) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -224,16 +245,17 @@ app.whenReady().then(async () => {
     await new Promise(resolve => setTimeout(resolve, 300));
     const output = process.env.XSCRIPT_SMOKE_SCREENSHOT;
     if (output) fs.writeFileSync(output, (await mainWindow.webContents.capturePage()).toPNG());
+    smokePassed = true;
     console.log('Electron smoke passed: React + preload IPC + Python RPC');
     app.quit();
   }
-}).catch(error => { console.error(error); process.exitCode = 1; app.quit(); });
+}).catch(error => { console.error(error); exitCode = 1; app.quit(); });
 app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
   void (async () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!smoke && mainWindow && !mainWindow.isDestroyed()) {
       try {
         const state = await backend.request('state', {}, 3000);
         if (state.unsaved) {
@@ -244,7 +266,10 @@ app.on('before-quit', event => {
     }
     for (const win of toolWindows) win.destroy();
     if (backend) await backend.stop();
-    app.quit();
+    // Electron app.quit() can exit with zero despite Node's process.exitCode.
+    if (smoke && !smokePassed) exitCode = 1;
+    if (exitCode) app.exit(exitCode);
+    else app.quit();
   })();
 });
 app.on('window-all-closed', () => app.quit());

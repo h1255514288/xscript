@@ -24,6 +24,8 @@ npm --prefix desktop/electron run dist  # 当前平台安装包，输出 desktop
 
 修改 React/CSS 自动热更新；修改 Electron/preload/Python 后重启 `dev`。View → Toggle Developer Tools 打开开发者工具；主进程和 Python 的日志输出到启动终端。`XSCRIPT_PYTHON` 可指定 Python 解释器，`XSCRIPT_DATA_DIR` 可指定隔离的数据目录。已有 Vite 占用 5173 时应先停止，再运行 `dev`。
 
+运行 `smoke` 前先构建前端；`npm --prefix desktop/electron run build:runtime` 可单独核验锁定的 Electron 运行时是否已就绪（首次可能从官方发布下载）。烟测使用隐藏窗口、独立临时的 Chromium 和 Python 数据目录，退出后清理；不使用 `XSCRIPT_DEV_URL` 或 `XSCRIPT_DATA_DIR`，不执行 `--update-now`。只有真实 preload 和 Python 的 `ping` / `hello` 握手完成才会报告通过。默认不连接设备；可通过 `XSCRIPT_SMOKE_SCREENSHOT` 指定本机截图文件。
+
 调试主进程可使用 `npx --prefix desktop/electron electron --inspect=9229 desktop/electron`，然后在 VS Code 中附加 Node 调试器。
 
 macOS 继续使用 `~/Library/Application Support/XScript`，复用已有设备和设置。退出时检查未保存修改，关闭设备流并释放 ADB forward。工具页面在无 preload 的隔离窗口打开。打包版无需系统 Python。

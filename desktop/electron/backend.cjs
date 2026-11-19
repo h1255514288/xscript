@@ -32,8 +32,12 @@ class Backend extends EventEmitter {
     this.child.on('error', fail);
     this.child.on('exit', (code, signal) => fail(new Error(`Python service exited (${code ?? signal})`)));
   }
+  get unavailable() {
+    // A failed spawn never gets a PID or emits 'exit'; a killed child has a signalCode instead.
+    return !this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null;
+  }
   send(message) {
-    if (!this.child.stdin.writable || this.child.exitCode !== null) throw new Error('Python service unavailable');
+    if (!this.child.stdin.writable || this.unavailable) throw new Error('Python service unavailable');
     this.child.stdin.write(JSON.stringify(message) + '\n');
   }
   request(action, fields = {}, timeout = 30000) {
@@ -47,11 +51,11 @@ class Backend extends EventEmitter {
   }
   async stop() {
     this.stopping = true;
-    if (this.child.exitCode !== null) return;
+    if (this.unavailable) return;
     try { await this.request('shutdown', {}, 5000); } catch {}
     this.child.stdin.end();
     await new Promise(resolve => {
-      if (this.child.exitCode !== null) return resolve();
+      if (this.unavailable) return resolve();
       const timer = setTimeout(() => { this.child.kill('SIGKILL'); resolve(); }, 10000);
       this.child.once('exit', () => { clearTimeout(timer); resolve(); });
     });
