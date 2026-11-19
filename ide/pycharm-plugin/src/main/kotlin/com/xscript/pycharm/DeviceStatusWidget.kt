@@ -1,8 +1,5 @@
 package com.xscript.pycharm
 
-import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.openapi.actionSystem.ActionPlaces
-import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -67,13 +64,11 @@ class DeviceStatusWidget(private val project: Project) : StatusBarWidget, Status
     override fun getAlignment() = Component.CENTER_ALIGNMENT
     override fun getTooltipText() = statusTooltip(state, XScriptSettings.get().device)
 
-    override fun getClickConsumer() = Consumer<MouseEvent> { e ->
+    override fun getClickConsumer() = Consumer<MouseEvent> {
         if (clickGrantsCapture(state)) {
             XScriptService.get(project).requestCapture()
         } else if (clickOpensConnect(state)) {
-            ActionManager.getInstance().getAction("XScript.Connect")?.let {
-                ActionUtil.invokeAction(it, e.component, ActionPlaces.STATUS_BAR_PLACE, e, null)
-            }
+            openDeviceConnectDialog(project)
         } else {
             ToolWindowManager.getInstance(project).getToolWindow("XScript")?.show()
         }

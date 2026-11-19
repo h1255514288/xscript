@@ -50,6 +50,7 @@ intellijPlatform {
         }
     }
     pluginVerification {
+        verificationReportsDirectory = layout.buildDirectory.dir("reports/pluginVerifier")
         ides {
             // the lowest supported line and a newer one, so a removed API shows up here before it does for users
             create(IntelliJPlatformType.PyCharmCommunity, providers.gradleProperty("platformVersion")) { useInstaller = false }

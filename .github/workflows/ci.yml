@@ -498,6 +498,13 @@ jobs:
           name: xscript-pycharm-plugin
           path: ide/pycharm-plugin/build/distributions/*.zip
           if-no-files-found: error
+      - name: Keep Plugin Verifier reports even when verification fails
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pycharm-plugin-verification
+          path: ide/pycharm-plugin/build/reports/pluginVerifier/
+          if-no-files-found: warn
 
   release-versions:
     name: release versions agree

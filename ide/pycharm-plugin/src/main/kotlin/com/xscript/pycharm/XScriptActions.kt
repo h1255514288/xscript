@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.options.ShowSettingsUtil
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 
 /** Uploads the XScript project that contains the current file (or the IDE project) and runs it on the device. */
@@ -55,15 +56,17 @@ class ConnectAction : AnAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) { e.presentation.isEnabled = e.project != null }
 
-    override fun actionPerformed(e: AnActionEvent) {
-        val project = e.project ?: return
-        val s = XScriptSettings.get()
-        val dialog = ConnectDialog(project, s.device)
-        if (!dialog.showAndGet()) return
-        val value = dialog.field.text.trim()
-        s.device = value
-        XScriptService.get(project).testConnection()
-    }
+    override fun actionPerformed(e: AnActionEvent) { e.project?.let(::openDeviceConnectDialog) }
+}
+
+/** The action and status bar share the same dialog without relying on IDE action-dispatch internals. */
+internal fun openDeviceConnectDialog(project: Project) {
+    if (project.isDisposed) return
+    val settings = XScriptSettings.get()
+    val dialog = ConnectDialog(project, settings.device)
+    if (!dialog.showAndGet()) return
+    settings.device = dialog.field.text.trim()
+    XScriptService.get(project).testConnection()
 }
 
 /** 在手机上授权截图: the phone shows the system screen-recording dialog. */
