@@ -82,7 +82,17 @@
 | [Android 模拟器矩阵](https://github.com/h1255514288/xscript/actions/runs/44514179668) | API 34 x86_64（4 KB）和 API 36 x86_64（16 KB）两个作业均通过。下载并检查了 `android-emulator-4kb`、`android-emulator-16kb`：系统及 Python 分别都报告 4096、16384 字节，两个环境各通过 13 项原生探针，含 NumPy/OpenBLAS、OpenCV、Pillow/FreeType 与合成图像 OCR。 |
 | Android APK 静态核查 | CI 的两个 x86_64 Debug APK 均通过 ZIP 对齐；各 103 个 ELF 中有 25 个低于 16 KB，报告状态为 `compat`。因此 API 36 的测试证明兼容策略在该模拟器有效，不证明无需兼容模式即可运行，也不替代 ARM64 真机与原生 wheel 验收。 |
 | [Windows NSIS 演练](https://github.com/h1255514288/xscript/actions/runs/44514177678/job/135525779317) | Windows x64 作业通过：生成安装器，新装 `0.6.1` 并启动，拒绝错误签名和错误摘要，用临时 Ed25519 签名的回环更新源升至测试版 `0.6.2` 并自动重启，再手工安装旧包 `0.6.1` 并启动。升级和恢复后合成草稿及更新偏好仍保留。未使用正式发布密钥；这不验证 Authenticode 或生产更新源。 |
+| [macOS 打包与升级演练](https://github.com/h1255514288/xscript/actions/runs/44514177678/job/135525778730) | Apple Silicon DMG 构建和打包版烟测通过；临时安装目录中从 `0.6.1` 下载并校验签名更新、替换应用并以测试版 `0.6.2` 重启，重启后的打包版烟测通过。没有做 Apple 公证。 |
+| [跨平台更新清单 dry run](https://github.com/h1255514288/xscript/actions/runs/44514177678/job/135533317332) | 客户端代码使用临时密钥验证清单签名，并分别核对 macOS ARM64 和 Windows x64 产物的版本、字节数及 SHA-256。生产发布作业和签名性能 APK 作业均跳过。 |
 
 16 KB 作业记录的单样本为 Activity 冷启动 4597 ms、探针脚本 8944 ms、宿主侧运行到日志 14634 ms；4 KB 作业的后两项为 3928 ms、6144 ms。两者来自不同系统镜像和不同 runner，不用作页大小性能对照。
 
-本轮验收范围为 Android 模拟器与 Windows。发布 dry run 的独立 macOS 作业及依赖其成功的跨平台更新清单作业未纳入通过结论。ARM64 真机、16 KB 原生 wheel 重编以及真实 OSS/COS 存储桶仍需单独验证。
+ARM64 真机、16 KB 原生 wheel 重编以及真实 OSS/COS 存储桶仍需单独验证。
+
+## 后续：双 ABI wheel 覆盖核查
+
+- **如何复验**：用双 ABI Debug APK 生成基线，再将选定的 wheel 和基线 JSON 交给 [候选审计入口](../../android/README.md#原生-16-kb-wheel-候选验收)。必须逐个匹配 ABI 与完整库路径；单个对齐的 wheel、错架构或同名不同路径的库不能替另一个缺口通过。
+- **实际结果**：重新检查本机双 ABI Debug APK（SHA-256 `79d68d861e9e72a0cb3df47ef2717c357502fd006ccaa1d788956b584e3be8c6`）。ZIP 对齐通过，206 个 ELF 中 46 个仍低于 16 KB。重新审计 14 个候选 wheel：46 个缺口都有路径匹配，但没有一个匹配候选已对齐（ARM64 21，x86_64 25）；命令如预期退出 `1`。四个已对齐的 ARM64 辅助库在基线中本来就不属于缺口。报告在本机忽略目录 `build/android-16kb-20261119/`。
+- **交付边界**：这一轮补齐的是替换前的证据，未更换依赖、未重编 wheel、未移除兼容属性。继续保留实际 APK 的严格检查以及 4 KB、16 KB 运行验收。
+
+验证：Python 3.10 的 APK/wheel 与运行探针测试共 31 项通过，`scripts/dev.py check repo` 通过。Windows 上另跑 148 项脚本 unittest（显式排除 3 个依赖 Unix 可执行脚本形式的既有 `gh` 测试替身用例），全部通过。

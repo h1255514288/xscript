@@ -111,6 +111,93 @@ class WheelAuditTest(unittest.TestCase):
                         self.assertTrue(evidence["errors"])
 
 
+class BaselineWheelCoverageTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.baseline = self.root / "baseline.json"
+        self.output = self.root / "output.json"
+        self.member = "pkg/libcheck.so.1"
+
+    def write_baseline(self, *, both=True, shared=False, extra=None):
+        entries = {"lib/arm64-v8a/libapp.so": elf()}
+        if not shared:
+            entries["assets/chaquopy/requirements-arm64-v8a.imy"] = archive({self.member: elf(alignment=4096)})
+        if both:
+            entries["lib/x86_64/libapp.so"] = elf(machine=62)
+            name = "common" if shared else "x86_64"
+            entries[f"assets/chaquopy/requirements-{name}.imy"] = archive({self.member: elf(machine=62, alignment=4096)})
+        entries.update(extra or {})
+        apk = self.root / "app.apk"
+        apk.write_bytes(archive(entries))
+        with (mock.patch.object(c, "_manifest", return_value={"status": "passed", "page_size_compat": "enabled"}),
+              mock.patch.object(c, "_zip_alignment", return_value={"status": "passed"})):
+            self.baseline.write_text(json.dumps(c.inspect_apk(apk)), encoding="utf-8")
+
+    def wheel(self, platform, machine, *, name="example", member=None, alignment=16384):
+        wheel = self.root / f"{name}-1-cp310-cp310-android_26_{platform}.whl"
+        wheel.write_bytes(archive({member or self.member: elf(machine=machine, alignment=alignment)}))
+        return wheel
+
+    def audit(self, *candidates):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = wheels.main([*map(str, candidates), "--baseline-apk-report", str(self.baseline), "--json", str(self.output)])
+        return code, json.loads(self.output.read_text(encoding="utf-8"))["baseline_coverage"]
+
+    def test_rejects_single_aligned_wheel_and_accepts_both_exact_matches(self):
+        self.write_baseline()
+        arm = self.wheel("arm64_v8a", 183)
+        code, evidence = self.audit(arm)
+        self.assertEqual(code, 1)
+        self.assertFalse(evidence["passed"])
+        self.assertEqual({g["abi"]: g["status"] for g in evidence["gaps"]}, {"arm64-v8a": "covered", "x86_64": "missing"})
+        x86 = self.wheel("x86_64", 62)
+        code, evidence = self.audit(arm, x86)
+        self.assertEqual(code, 0)
+        self.assertTrue(evidence["passed"])
+        self.assertEqual(evidence["apk_sha256"], hashlib.sha256((self.root / "app.apk").read_bytes()).hexdigest())
+
+    def test_shared_archive_uses_elf_abi_and_matches_full_path(self):
+        self.write_baseline(shared=True)
+        x86 = self.wheel("x86_64", 62, member="other/libcheck.so.1")
+        arm = self.wheel("arm64_v8a", 183)
+        code, evidence = self.audit(arm, x86)
+        self.assertEqual(code, 1)
+        self.assertEqual([(g["abi"], g["status"]) for g in evidence["gaps"]], [("x86_64", "missing")])
+        self.assertEqual(self.audit(self.wheel("x86_64", 62))[0], 0)
+
+    def test_classifies_unaligned_ambiguous_and_non_wheel_gaps(self):
+        self.write_baseline(extra={"lib/arm64-v8a/libapp.so": elf(alignment=4096)})
+        first = self.wheel("arm64_v8a", 183)
+        second = self.wheel("arm64_v8a", 183, name="second")
+        x86 = self.wheel("x86_64", 62, alignment=4096)
+        code, evidence = self.audit(first, second, x86)
+        self.assertEqual(code, 1)
+        self.assertEqual({g["status"] for g in evidence["gaps"]}, {"not-wheel-managed", "ambiguous", "still-unaligned"})
+
+    def test_incomplete_baseline_blocks_even_an_aligned_wheel(self):
+        wheel = self.wheel("arm64_v8a", 183)
+        self.write_baseline(both=False)
+        code, evidence = self.audit(wheel)
+        self.assertEqual(code, 2)
+        self.assertIn("must contain arm64-v8a and x86_64", evidence["error"])
+        self.write_baseline()
+        broken = json.loads(self.baseline.read_text(encoding="utf-8"))
+        broken["below_16kb_libraries"] = []
+        self.baseline.write_text(json.dumps(broken), encoding="utf-8")
+        self.assertEqual(self.audit(wheel)[0], 2)
+
+    def test_no_report_can_overwrite_the_baseline(self):
+        self.write_baseline()
+        wheel = self.wheel("arm64_v8a", 183)
+        before = self.baseline.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            wheels.main([str(wheel), "--baseline-apk-report", str(self.baseline), "--json", str(self.baseline)])
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(self.baseline.read_bytes(), before)
+
+
 class ManifestTest(unittest.TestCase):
     def test_actual_aapt_and_aapt2_enum_formats(self):
         for value in ("32", "0x20", "(type 0x10)0x20", '"enabled"', "true", "(type 0x12)0xffffffff"):

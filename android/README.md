@@ -56,11 +56,19 @@ ANDROID_SERIAL=emulator-5554 APK=android/app/build/outputs/apk/debug/app-debug.a
 默认构建仍使用锁定的 CPython 3.10 和 Chaquopy 依赖，不接入未经验证的自制 wheel。替换前，在隔离 Linux / Android NDK 构建中记录源码提交、工具链、补丁和两个 ABI 的产物哈希。优先处理 NumPy、OpenCV 和 FreeType，以及它们实际链接的原生依赖，不修改 ELF 字段来绕过检查。
 
 ```bash
-python scripts/audit_android_wheels.py path/to/android-wheels/*.whl --json build/native-wheel-audit.json
-python scripts/check_16kb.py path/to/assembled-app.apk --strict --json build/native-apk-audit.json
+# 先保存当前双 ABI 安装包的基线；保留兼容模式的 APK 在此步可正常生成报告。
+python scripts/check_16kb.py path/to/baseline-universal.apk --json build/native-apk-baseline.json
+python scripts/audit_android_wheels.py path/to/android-wheels/*.whl \
+  --baseline-apk-report build/native-apk-baseline.json --json build/native-wheel-audit.json
+# 用候选 wheel 重新构建后，对实际产物执行严格检查。
+python scripts/check_16kb.py path/to/rebuilt-universal.apk --strict --json build/native-apk-audit.json
 ```
 
-第一步只接收 Android 单 ABI 原生 wheel：退出 `0` 表示全部有证据且已对齐、`1` 表示仍有低于 16 KB 的库、`2` 表示架构不符、库损坏或证据不完整。逐 wheel 成功还不够：实际安装包须通过严格检查，并在 4 KB 与 16 KB 运行；x86_64 结果不能替代 ARM64。ARM64 新装、同签名更高版本覆盖和退后台后的脚本运行单独留证。未达标前不移除 `pageSizeCompat`。
+在 PowerShell 中可用 `$wheels = (Get-ChildItem path/to/android-wheels -Filter '*.whl' -File).FullName` 收集路径，然后将 `@wheels` 作为脚本的 wheel 参数。
+
+审计只接收 Android 单 ABI 原生 wheel。单独运行时只检查传入的文件；加 `--baseline-apk-report` 后，还会按 **ABI 和归档内完整路径** 核对基线 APK 每个未对齐 ELF 是否有唯一、已对齐的候选。JSON 的 `baseline_coverage` 记录基线 APK 的 SHA-256，以及缺失、多份候选、仍未对齐或不归 wheel 管理的库。替换实现若有意移除或移动某个库，不能靠名称猜测通过，须检查重新构建的 APK 和运行证据。
+
+退出 `0` 表示所检查的 wheel 已对齐，且提供基线时覆盖所有缺口；`1` 表示库仍未对齐或覆盖不完整；`2` 表示架构不符、文件损坏或证据不可用（含单 ABI 基线）。这个结果不验证 wheel 依赖解析、链接或补丁兼容性。最终安装包须通过严格检查，并在 4 KB 与 16 KB 运行；x86_64 结果不能替代 ARM64。ARM64 新装、同签名更高版本覆盖和退后台后的脚本运行单独留证。未达标前不移除 `pageSizeCompat`。
 
 ### 正式版签名
 
