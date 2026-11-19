@@ -72,3 +72,17 @@
 | 性能基线 | 4 KB 模拟器首次 Activity 启动 569 ms，首轮原生导入 280 ms，脚本内 438 ms，宿主侧含轮询 1046 ms；Windows 打包版空白配置到完整握手单次 426 ms。这些是当前机器样本，不是性能提升比例或发布门槛。 |
 
 补充检查：85 项脚本相关单元测试、8 项 Electron Node 测试、43 项桌面更新 Python 测试通过（3 项 macOS 专用跳过），仓库生成物和文档检查通过。本机性能及运行报告写入忽略的 `build/`，不提交二进制产物、测试配置或设备资料。
+
+## 远端验收（GitHub-hosted runners）
+
+2026-11-19 将 `806a0f482b99db69ed1ebc7fc24d979644e4101f` 推送到 fork 的 `codex/sync-upstream-0.6.1` 验证分支。以下两条工作流均以该 SHA 手动触发；没有合并 `main`、推送标签或创建 Release。此节以远端结果补充前文的本地记录。
+
+| 验收入口 | 实测结果 |
+| --- | --- |
+| [Android 模拟器矩阵](https://github.com/h1255514288/xscript/actions/runs/44514179668) | API 34 x86_64（4 KB）和 API 36 x86_64（16 KB）两个作业均通过。下载并检查了 `android-emulator-4kb`、`android-emulator-16kb`：系统及 Python 分别都报告 4096、16384 字节，两个环境各通过 13 项原生探针，含 NumPy/OpenBLAS、OpenCV、Pillow/FreeType 与合成图像 OCR。 |
+| Android APK 静态核查 | CI 的两个 x86_64 Debug APK 均通过 ZIP 对齐；各 103 个 ELF 中有 25 个低于 16 KB，报告状态为 `compat`。因此 API 36 的测试证明兼容策略在该模拟器有效，不证明无需兼容模式即可运行，也不替代 ARM64 真机与原生 wheel 验收。 |
+| [Windows NSIS 演练](https://github.com/h1255514288/xscript/actions/runs/44514177678/job/135525779317) | Windows x64 作业通过：生成安装器，新装 `0.6.1` 并启动，拒绝错误签名和错误摘要，用临时 Ed25519 签名的回环更新源升至测试版 `0.6.2` 并自动重启，再手工安装旧包 `0.6.1` 并启动。升级和恢复后合成草稿及更新偏好仍保留。未使用正式发布密钥；这不验证 Authenticode 或生产更新源。 |
+
+16 KB 作业记录的单样本为 Activity 冷启动 4597 ms、探针脚本 8944 ms、宿主侧运行到日志 14634 ms；4 KB 作业的后两项为 3928 ms、6144 ms。两者来自不同系统镜像和不同 runner，不用作页大小性能对照。
+
+本轮验收范围为 Android 模拟器与 Windows。发布 dry run 的独立 macOS 作业及依赖其成功的跨平台更新清单作业未纳入通过结论。ARM64 真机、16 KB 原生 wheel 重编以及真实 OSS/COS 存储桶仍需单独验证。
